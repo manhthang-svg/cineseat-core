@@ -8,9 +8,12 @@ import spring.security.entity.Showtime;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface ShowtimeRepository extends JpaRepository<Showtime, Long> {
+    Optional<Showtime> findByIdAndDeletedFalse(Long id);
+
     boolean existsByMovieIdAndDeletedFalse(Long movieId);
 
     boolean existsByRoomIdAndDeletedFalse(Long roomId);

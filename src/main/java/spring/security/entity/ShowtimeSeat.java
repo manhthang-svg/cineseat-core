@@ -14,6 +14,7 @@ import lombok.Setter;
 import spring.security.enums.ShowtimeSeatStatus;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 
 @Entity
 @Getter
@@ -47,4 +48,11 @@ public class ShowtimeSeat extends AbstractEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "booking_id")
     private Booking booking;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "hold_by")
+    private Users holdBy;
+
+    @Column(name = "hold_expires_at")
+    private Instant holdExpiresAt;
 }
