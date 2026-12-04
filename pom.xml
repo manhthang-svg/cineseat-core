@@ -8,11 +8,11 @@
 		<version>4.0.5</version>
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
-	<groupId>spring</groupId>
-	<artifactId>security</artifactId>
+	<groupId>com.manhthang</groupId>
+	<artifactId>cineseat-core</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name>security</name>
-	<description>Security project for Spring Boot</description>
+	<name>cineseat-core</name>
+	<description>Cinema ticketing backend (Spring Boot)</description>
 
 	<properties>
 		<java.version>21</java.version>
