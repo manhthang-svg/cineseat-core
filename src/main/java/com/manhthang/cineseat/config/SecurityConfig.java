@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -39,12 +40,17 @@ public class SecurityConfig {
             "/api/auth/register",
             "/api/auth/refresh-token",
             "/api/auth/csrf",
+            "/actuator/health/**"
+    };
+
+    // Catalog data anyone may read. GET only: write endpoints under these paths
+    // (e.g. POST /api/showtimes/{id}/holds) must require authentication.
+    private static final String[] PUBLIC_READ_ENDPOINTS = {
             "/api/movies/**",
             "/api/cinemas/**",
             "/api/rooms/**",
             "/api/showtimes/**",
-            "/api/addresses/**",
-            "/actuator/health/**"
+            "/api/addresses/**"
     };
 
     private static final String[] SWAGGER_ENDPOINTS = {
@@ -67,6 +73,7 @@ public class SecurityConfig {
                         .ignoringRequestMatchers("/api/auth/login", "/api/auth/register"))
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers(PUBLIC_ENDPOINTS).permitAll();
+                    auth.requestMatchers(HttpMethod.GET, PUBLIC_READ_ENDPOINTS).permitAll();
                     if (apiDocsEnabled || swaggerUiEnabled) {
                         auth.requestMatchers(SWAGGER_ENDPOINTS).permitAll();
                     }

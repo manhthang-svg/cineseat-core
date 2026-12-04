@@ -16,14 +16,19 @@ import com.manhthang.cineseat.enums.SeatType;
 import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.exceptions.GlobalException;
+import com.manhthang.cineseat.dto.response.HoldSeatResponse;
+import com.manhthang.cineseat.service.ShowtimeSeatService;
 import com.manhthang.cineseat.service.ShowtimeService;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -34,6 +39,9 @@ class ShowtimeControllerTest {
 
     @Mock
     private ShowtimeService showtimeService;
+
+    @Mock
+    private ShowtimeSeatService showtimeSeatService;
 
     @InjectMocks
     private ShowtimeController showtimeController;
@@ -98,6 +106,45 @@ class ShowtimeControllerTest {
                 .andExpect(jsonPath("$.data.seats[0].seatType").value("REGULAR"))
                 .andExpect(jsonPath("$.data.seats[0].status").value("AVAILABLE"))
                 .andExpect(jsonPath("$.data.seats[1].status").value("SOLD"));
+    }
+
+    @Test
+    void holdSeats_Success_Returns201AndHold() throws Exception {
+        Instant expiresAt = Instant.parse("2026-11-23T10:10:00Z");
+        when(showtimeSeatService.holdSeats(1L, Set.of(12L)))
+                .thenReturn(new HoldSeatResponse("token:42", 1L, List.of(12L), BigDecimal.valueOf(90000), expiresAt));
+
+        mockMvc.perform(post("/api/showtimes/1/holds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seatIds\":[12]}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.holdToken").value("token:42"))
+                .andExpect(jsonPath("$.data.showtimeId").value(1))
+                .andExpect(jsonPath("$.data.seatIds[0]").value(12))
+                .andExpect(jsonPath("$.data.totalPrice").value(90000));
+    }
+
+    @Test
+    void holdSeats_EmptySeatIds_Returns400() throws Exception {
+        mockMvc.perform(post("/api/showtimes/1/holds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seatIds\":[]}"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(showtimeSeatService);
+    }
+
+    @Test
+    void holdSeats_SeatTaken_Returns409() throws Exception {
+        when(showtimeSeatService.holdSeats(1L, Set.of(12L)))
+                .thenThrow(new AppException(ErrorCode.SEAT_ALREADY_BOOKED));
+
+        mockMvc.perform(post("/api/showtimes/1/holds")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seatIds\":[12]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SEAT_004"));
     }
 
     @Test
