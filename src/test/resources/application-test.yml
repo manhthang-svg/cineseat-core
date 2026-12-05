@@ -1,0 +1,12 @@
+# Profile for integration tests. The datasource and Redis connection come from
+# Testcontainers (@ServiceConnection), so only the remaining required values are set here.
+security:
+    jwt:
+        # Test-only key: base64 of "test-secret-key-for-integration-tests"
+        secret-key: dGVzdC1zZWNyZXQta2V5LWZvci1pbnRlZ3JhdGlvbi10ZXN0cw==
+
+springdoc:
+    api-docs:
+        enabled: false
+    swagger-ui:
+        enabled: false

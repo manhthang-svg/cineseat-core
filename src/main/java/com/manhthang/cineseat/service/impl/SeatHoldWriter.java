@@ -23,7 +23,9 @@ public class SeatHoldWriter {
     @Transactional
     public void markSeatsAsHeld(Users user, Long showtimeId, Collection<Long> seatIds,
                                 String holdToken, Instant now, Instant expiresAt) {
-        for (Long seatId : seatIds) {
+        // Ascending order: concurrent transactions lock the same rows in the same order,
+        // so MySQL cannot deadlock between them (it would surface as a 500 instead of a 409).
+        for (Long seatId : seatIds.stream().sorted().toList()) {
             int updated = showtimeSeatRepository.holdSeatIfAvailable(
                     showtimeId,
                     seatId,

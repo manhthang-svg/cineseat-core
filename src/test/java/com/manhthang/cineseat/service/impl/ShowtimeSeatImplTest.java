@@ -114,7 +114,7 @@ class ShowtimeSeatImplTest {
         // Bug #2: the showtime id (not the showtime_seats id) must reach the UPDATE.
         verify(seatHoldWriter).markSeatsAsHeld(
                 argThat(user -> USER_ID.equals(user.getId())),
-                eq(SHOWTIME_ID), eq(seatIds), eq(response.holdToken()), any(Instant.class), eq(response.expiresAt()));
+                eq(SHOWTIME_ID), eq(List.of(11L, 12L)), eq(response.holdToken()), any(Instant.class), eq(response.expiresAt()));
         verify(stringRedisTemplate, never()).execute(eq(releaseSeatHoldsScript), anyList(), any(Object[].class));
     }
 
@@ -164,6 +164,26 @@ class ShowtimeSeatImplTest {
     }
 
     @Test
+    void holdSeats_LocksSeatsInAscendingOrderWhateverTheRequestOrder() {
+        Set<Long> unordered = new LinkedHashSet<>(List.of(12L, 11L));
+        Showtime showtime = new Showtime();
+        showtime.setId(SHOWTIME_ID);
+        when(showtimeRepository.findByIdAndDeletedFalse(SHOWTIME_ID)).thenReturn(Optional.of(showtime));
+        when(showtimeSeatRepository.findByShowtimeIdAndSeatIdInAndDeletedFalse(SHOWTIME_ID, unordered))
+                .thenReturn(List.of(seat(ShowtimeSeatStatus.AVAILABLE, 90_000, null),
+                        seat(ShowtimeSeatStatus.AVAILABLE, 90_000, null)));
+        givenAllRedisLocksSucceed();
+
+        HoldSeatResponse response = showtimeSeatService.holdSeats(SHOWTIME_ID, unordered);
+
+        InOrder inOrder = inOrder(valueOperations);
+        inOrder.verify(valueOperations).setIfAbsent(eq("seat:hold:{7}:11"), anyString(), any());
+        inOrder.verify(valueOperations).setIfAbsent(eq("seat:hold:{7}:12"), anyString(), any());
+        verify(seatHoldWriter).markSeatsAsHeld(any(), eq(SHOWTIME_ID), eq(List.of(11L, 12L)), anyString(), any(), any());
+        assertThat(response.seatIds()).containsExactly(11L, 12L);
+    }
+
+    @Test
     void holdSeats_WhenPreviousHoldExpired_AllowsTakeover() {
         // Bug #5: an expired HELD seat must not stay locked forever.
         givenShowtimeWithSeats(
@@ -174,7 +194,7 @@ class ShowtimeSeatImplTest {
         HoldSeatResponse response = showtimeSeatService.holdSeats(SHOWTIME_ID, seatIds);
 
         assertThat(response.seatIds()).containsExactly(11L, 12L);
-        verify(seatHoldWriter).markSeatsAsHeld(any(), eq(SHOWTIME_ID), eq(seatIds), anyString(), any(), any());
+        verify(seatHoldWriter).markSeatsAsHeld(any(), eq(SHOWTIME_ID), eq(List.of(11L, 12L)), anyString(), any(), any());
     }
 
     @Test

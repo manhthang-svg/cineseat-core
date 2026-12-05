@@ -2,6 +2,7 @@ package com.manhthang.cineseat.service.impl;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -18,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -60,6 +62,18 @@ class SeatHoldWriterTest {
         assertThatThrownBy(() -> seatHoldWriter.markSeatsAsHeld(user, 7L, List.of(11L, 12L), token, now, expiresAt))
                 .isInstanceOf(AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.SEAT_ALREADY_BOOKED);
+    }
+
+    @Test
+    void markSeatsAsHeld_UpdatesRowsInAscendingSeatOrder() {
+        when(showtimeSeatRepository.holdSeatIfAvailable(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(1);
+
+        seatHoldWriter.markSeatsAsHeld(user, 7L, List.of(12L, 11L), token, now, expiresAt);
+
+        InOrder inOrder = inOrder(showtimeSeatRepository);
+        inOrder.verify(showtimeSeatRepository).holdSeatIfAvailable(eq(7L), eq(11L), any(), any(), any(), any(), any(), any());
+        inOrder.verify(showtimeSeatRepository).holdSeatIfAvailable(eq(7L), eq(12L), any(), any(), any(), any(), any(), any());
     }
 
     @Test
