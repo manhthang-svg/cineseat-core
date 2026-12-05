@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import com.manhthang.cineseat.entity.Booking;
 import com.manhthang.cineseat.entity.ShowtimeSeat;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
@@ -34,7 +35,8 @@ public interface ShowtimeSeatRepository extends JpaRepository<ShowtimeSeat, Long
     SET s.status = :heldStatus,
         s.holdBy = :user,
         s.holdExpiresAt = :expiresAt,
-        s.holdToken = :holdToken
+        s.holdToken = :holdToken,
+        s.booking = :booking
     WHERE s.showtime.id = :showtimeId
       AND s.seat.id = :seatId
       AND s.deleted = false
@@ -51,47 +53,34 @@ public interface ShowtimeSeatRepository extends JpaRepository<ShowtimeSeat, Long
             Long seatId,
             Users user,
             String holdToken,
+            Booking booking,
             ShowtimeSeatStatus heldStatus,
             ShowtimeSeatStatus availableStatus,
             Instant now,
             Instant expiresAt
     );
 
+    /** Seats a booking still holds (used to build the Redis keys to release). */
+    List<ShowtimeSeat> findByBookingIdAndStatusAndDeletedFalse(Long bookingId, ShowtimeSeatStatus status);
 
-    @Query("""
-    SELECT s.seat.id
-    FROM ShowtimeSeat s
-    WHERE s.showtime.id = :showtimeId
-      AND s.holdToken = :holdToken
-      AND s.holdBy = :user
-      AND s.status = :heldStatus
-      AND s.deleted = false
-    """)
-    List<Long> findHeldSeatIds(
-            Long showtimeId,
-            String holdToken,
-            Users user,
-            ShowtimeSeatStatus heldStatus
-    );
-
-
+    /**
+     * Gives the seats of a booking back. {@code status = HELD} keeps SOLD seats, and
+     * {@code booking.id} keeps seats that another booking took over after this one expired.
+     */
     @Modifying
     @Query("""
     UPDATE ShowtimeSeat s
     SET s.status = :availableStatus,
         s.holdBy = null,
         s.holdExpiresAt = null,
-        s.holdToken = null
-    WHERE s.showtime.id = :showtimeId
-      AND s.holdToken = :holdToken
-      AND s.holdBy = :user
+        s.holdToken = null,
+        s.booking = null
+    WHERE s.booking.id = :bookingId
       AND s.status = :heldStatus
       AND s.deleted = false
     """)
-    int releaseHeldSeats(
-            Long showtimeId,
-            String holdToken,
-            Users user,
+    int releaseSeatsOfBooking(
+            Long bookingId,
             ShowtimeSeatStatus heldStatus,
             ShowtimeSeatStatus availableStatus
     );

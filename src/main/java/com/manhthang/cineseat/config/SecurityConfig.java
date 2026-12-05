@@ -44,7 +44,7 @@ public class SecurityConfig {
     };
 
     // Catalog data anyone may read. GET only: write endpoints under these paths
-    // (e.g. POST /api/showtimes/{id}/holds) must require authentication.
+    // must require authentication. Bookings (/api/bookings/**) fall under anyRequest().authenticated().
     private static final String[] PUBLIC_READ_ENDPOINTS = {
             "/api/movies/**",
             "/api/cinemas/**",

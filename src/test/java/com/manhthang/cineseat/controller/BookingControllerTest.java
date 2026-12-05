@@ -1,0 +1,126 @@
+package com.manhthang.cineseat.controller;
+
+import com.manhthang.cineseat.dto.response.BookingResponse;
+import com.manhthang.cineseat.enums.BookingStatus;
+import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.exceptions.AppException;
+import com.manhthang.cineseat.exceptions.GlobalException;
+import com.manhthang.cineseat.service.BookingService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@ExtendWith(MockitoExtension.class)
+class BookingControllerTest {
+
+    private MockMvc mockMvc;
+
+    @Mock
+    private BookingService bookingService;
+
+    @InjectMocks
+    private BookingController bookingController;
+
+    @BeforeEach
+    void setUp() {
+        mockMvc = MockMvcBuilders.standaloneSetup(bookingController)
+                .setControllerAdvice(new GlobalException())
+                .build();
+    }
+
+    @Test
+    void createBooking_Success_Returns201AndPendingBooking() throws Exception {
+        Instant expiresAt = Instant.parse("2026-11-23T10:10:00Z");
+        when(bookingService.createBooking(1L, Set.of(12L)))
+                .thenReturn(new BookingResponse(5L, 1L, BookingStatus.PENDING, List.of(12L),
+                        BigDecimal.valueOf(90000), expiresAt));
+
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"showtimeId\":1,\"seatIds\":[12]}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.bookingId").value(5))
+                .andExpect(jsonPath("$.data.showtimeId").value(1))
+                .andExpect(jsonPath("$.data.status").value("PENDING"))
+                .andExpect(jsonPath("$.data.seatIds[0]").value(12))
+                .andExpect(jsonPath("$.data.totalAmount").value(90000));
+    }
+
+    @Test
+    void createBooking_EmptySeatIds_Returns400() throws Exception {
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"showtimeId\":1,\"seatIds\":[]}"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void createBooking_MissingShowtime_Returns400() throws Exception {
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seatIds\":[12]}"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void createBooking_SeatTaken_Returns409() throws Exception {
+        when(bookingService.createBooking(1L, Set.of(12L)))
+                .thenThrow(new AppException(ErrorCode.SEAT_ALREADY_BOOKED));
+
+        mockMvc.perform(post("/api/bookings")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"showtimeId\":1,\"seatIds\":[12]}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("SEAT_004"));
+    }
+
+    @Test
+    void cancelBooking_Success_Returns204() throws Exception {
+        mockMvc.perform(post("/api/bookings/5/cancel"))
+                .andExpect(status().isNoContent());
+
+        verify(bookingService).cancelBooking(5L);
+    }
+
+    @Test
+    void cancelBooking_NotFound_Returns404() throws Exception {
+        doThrow(new AppException(ErrorCode.BOOKING_NOT_FOUND)).when(bookingService).cancelBooking(5L);
+
+        mockMvc.perform(post("/api/bookings/5/cancel"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("BOOKING_001"));
+    }
+
+    @Test
+    void cancelBooking_AlreadyPaid_Returns409() throws Exception {
+        doThrow(new AppException(ErrorCode.BOOKING_NOT_PENDING)).when(bookingService).cancelBooking(5L);
+
+        mockMvc.perform(post("/api/bookings/5/cancel"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BOOKING_002"));
+    }
+}
