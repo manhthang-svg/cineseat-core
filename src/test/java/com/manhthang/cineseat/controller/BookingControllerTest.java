@@ -1,11 +1,16 @@
 package com.manhthang.cineseat.controller;
 
+import com.manhthang.cineseat.dto.response.BookedSeatResponse;
+import com.manhthang.cineseat.dto.response.BookingDetailResponse;
 import com.manhthang.cineseat.dto.response.BookingResponse;
+import com.manhthang.cineseat.dto.response.PageResponse;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
 import com.manhthang.cineseat.enums.PaymentMethod;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.exceptions.GlobalException;
+import com.manhthang.cineseat.enums.SeatType;
+import com.manhthang.cineseat.service.BookingQueryService;
 import com.manhthang.cineseat.service.BookingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +31,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -37,6 +43,8 @@ class BookingControllerTest {
 
     @Mock
     private BookingService bookingService;
+    @Mock
+    private BookingQueryService bookingQueryService;
 
     @InjectMocks
     private BookingController bookingController;
@@ -170,5 +178,33 @@ class BookingControllerTest {
                         .content("{\"paymentMethod\":\"E_WALLET\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("BOOKING_003"));
+    }
+
+    @Test
+    void getMyBookings_ReturnsPageOfBookings() throws Exception {
+        BookingDetailResponse booking = new BookingDetailResponse(5L, BookingStatus.CONFIRMED, BigDecimal.valueOf(90000),
+                Instant.parse("2026-11-23T10:00:00Z"), Instant.parse("2026-11-23T10:10:00Z"), 1L,
+                Instant.parse("2026-11-24T12:00:00Z"), Instant.parse("2026-11-24T14:00:00Z"), 3L, "Dune", null,
+                "CineSeat Q1", "1 Le Loi", "Room 1",
+                List.of(new BookedSeatResponse(12L, "A", 2, SeatType.REGULAR, BigDecimal.valueOf(90000))),
+                PaymentMethod.E_WALLET, Instant.parse("2026-11-23T10:05:00Z"));
+        when(bookingQueryService.getMyBookings(0, 10))
+                .thenReturn(new PageResponse<>(List.of(booking), 0, 10, 1, 1, true, true));
+
+        mockMvc.perform(get("/api/bookings/me"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[0].bookingId").value(5))
+                .andExpect(jsonPath("$.data.content[0].movieTitle").value("Dune"))
+                .andExpect(jsonPath("$.data.content[0].seats[0].rowLabel").value("A"))
+                .andExpect(jsonPath("$.data.totalElements").value(1));
+    }
+
+    @Test
+    void getMyBooking_NotFound_Returns404() throws Exception {
+        when(bookingQueryService.getMyBooking(5L)).thenThrow(new AppException(ErrorCode.BOOKING_NOT_FOUND));
+
+        mockMvc.perform(get("/api/bookings/5"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("BOOKING_001"));
     }
 }
