@@ -33,7 +33,8 @@ public interface ShowtimeSeatRepository extends JpaRepository<ShowtimeSeat, Long
     UPDATE ShowtimeSeat s
     SET s.status = :heldStatus,
         s.holdBy = :user,
-        s.holdExpiresAt = :expiresAt
+        s.holdExpiresAt = :expiresAt,
+        s.holdToken = :holdToken
     WHERE s.showtime.id = :showtimeId
       AND s.seat.id = :seatId
       AND s.deleted = false
@@ -49,9 +50,49 @@ public interface ShowtimeSeatRepository extends JpaRepository<ShowtimeSeat, Long
             Long showtimeId,
             Long seatId,
             Users user,
+            String holdToken,
             ShowtimeSeatStatus heldStatus,
             ShowtimeSeatStatus availableStatus,
             Instant now,
             Instant expiresAt
+    );
+
+
+    @Query("""
+    SELECT s.seat.id
+    FROM ShowtimeSeat s
+    WHERE s.showtime.id = :showtimeId
+      AND s.holdToken = :holdToken
+      AND s.holdBy = :user
+      AND s.status = :heldStatus
+      AND s.deleted = false
+    """)
+    List<Long> findHeldSeatIds(
+            Long showtimeId,
+            String holdToken,
+            Users user,
+            ShowtimeSeatStatus heldStatus
+    );
+
+
+    @Modifying
+    @Query("""
+    UPDATE ShowtimeSeat s
+    SET s.status = :availableStatus,
+        s.holdBy = null,
+        s.holdExpiresAt = null,
+        s.holdToken = null
+    WHERE s.showtime.id = :showtimeId
+      AND s.holdToken = :holdToken
+      AND s.holdBy = :user
+      AND s.status = :heldStatus
+      AND s.deleted = false
+    """)
+    int releaseHeldSeats(
+            Long showtimeId,
+            String holdToken,
+            Users user,
+            ShowtimeSeatStatus heldStatus,
+            ShowtimeSeatStatus availableStatus
     );
 }

@@ -1,6 +1,7 @@
 package com.manhthang.cineseat.service.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
@@ -9,6 +10,7 @@ import com.manhthang.cineseat.entity.Showtime;
 import com.manhthang.cineseat.entity.ShowtimeSeat;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.ShowtimeRepository;
 import com.manhthang.cineseat.repository.ShowtimeSeatRepository;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ShowtimeSeatImpl implements ShowtimeSeatService {
@@ -35,17 +38,7 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
     private final ShowtimeSeatRepository showtimeSeatRepository;
     private final SeatHoldWriter seatHoldWriter;
 
-    /**
-     * Holds seats in two layers:
-     * <ol>
-     *   <li>Redis SETNX per seat: fast rejection when users click the same seat at once.</li>
-     *   <li>Conditional UPDATE in MySQL (see {@link SeatHoldWriter}): the source of truth.</li>
-     * </ol>
-     * If any step fails, the Redis locks taken by this request are released.
-     *
-     * <p>Intentionally not {@code @Transactional}: the DB transaction must commit
-     * inside the try block, so that a commit failure still releases the Redis locks.
-     */
+
     @Override
     public HoldSeatResponse holdSeats(Long showtimeId, Set<Long> seatIds) {
         Users currentUser = SecurityUtils.getRequiredCurrentUser();
@@ -74,9 +67,7 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
         List<String> acquiredKeys = new ArrayList<>();
         try {
             for (Long seatId : seatIds) {
-                // The hash tag keeps all seats of one showtime in the same Redis
-                // Cluster slot, so the multi-key release script remains valid.
-                String redisKey = HOLD_KEY_PREFIX + "{" + showtime.getId() + "}:" + seatId;
+                String redisKey = holdKey(showtime.getId(), seatId);
                 Boolean acquired = stringRedisTemplate.opsForValue()
                         .setIfAbsent(redisKey, holdToken, HOLD_TTL);
                 if (!Boolean.TRUE.equals(acquired)) {
@@ -85,7 +76,7 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
                 acquiredKeys.add(redisKey);
             }
             // Called through the injected bean (a Spring proxy), so @Transactional applies.
-            seatHoldWriter.markSeatsAsHeld(currentUser, showtime.getId(), seatIds, now, expiresAt);
+            seatHoldWriter.markSeatsAsHeld(currentUser, showtime.getId(), seatIds, holdToken, now, expiresAt);
         } catch (RuntimeException e) {
             if (!acquiredKeys.isEmpty()) {
                 safelyRelease(acquiredKeys, holdToken, e);
@@ -100,11 +91,35 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
         return new HoldSeatResponse(holdToken, showtime.getId(), List.copyOf(seatIds), totalPrice, expiresAt);
     }
 
-    /**
-     * AVAILABLE seats can be held. A HELD seat whose hold has already expired can be
-     * taken over too: nothing resets expired holds yet, so rejecting them would lock
-     * the seat forever. SOLD and BLOCKED seats can never be held.
-     */
+
+    @Override
+    public void releaseHold(Long showtimeId, String holdToken) {
+        Users currentUser = SecurityUtils.getRequiredCurrentUser();
+
+        List<Long> seatIds = showtimeSeatRepository.findHeldSeatIds(
+                showtimeId, holdToken, currentUser, ShowtimeSeatStatus.HELD);
+        if (seatIds.isEmpty()) {
+            return;
+        }
+
+        int released = seatHoldWriter.releaseSeats(currentUser, showtimeId, holdToken);
+
+        List<String> keys = seatIds.stream()
+                .map(seatId -> holdKey(showtimeId, seatId))
+                .toList();
+        try {
+            stringRedisTemplate.execute(releaseSeatHoldsScript, keys, holdToken);
+        } catch (RuntimeException e) {
+            log.warn("Released {} seats of showtime {} in DB but Redis cleanup failed; locks expire by TTL",
+                    released, showtimeId, e);
+        }
+    }
+
+    private static String holdKey(Long showtimeId, Long seatId) {
+        return HOLD_KEY_PREFIX + "{" + showtimeId + "}:" + seatId;
+    }
+
+
     static boolean isHoldable(ShowtimeSeat seat, Instant now) {
         return switch (seat.getStatus()) {
             case AVAILABLE -> true;
