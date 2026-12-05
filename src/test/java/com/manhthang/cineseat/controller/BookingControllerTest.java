@@ -3,6 +3,7 @@ package com.manhthang.cineseat.controller;
 import com.manhthang.cineseat.dto.response.BookingResponse;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.PaymentMethod;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.exceptions.GlobalException;
 import com.manhthang.cineseat.service.BookingService;
@@ -122,5 +123,52 @@ class BookingControllerTest {
         mockMvc.perform(post("/api/bookings/5/cancel"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("BOOKING_002"));
+    }
+
+    @Test
+    void payBooking_Success_Returns200AndConfirmedBooking() throws Exception {
+        when(bookingService.payBooking(5L, PaymentMethod.E_WALLET, false))
+                .thenReturn(new BookingResponse(5L, 1L, BookingStatus.CONFIRMED, List.of(12L),
+                        BigDecimal.valueOf(90000), Instant.parse("2026-11-23T10:10:00Z")));
+
+        mockMvc.perform(post("/api/bookings/5/pay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paymentMethod\":\"E_WALLET\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+    }
+
+    @Test
+    void payBooking_SimulateFailed_PassesFailureFlagAndReturns402() throws Exception {
+        when(bookingService.payBooking(5L, PaymentMethod.CREDIT_CARD, true))
+                .thenThrow(new AppException(ErrorCode.PAYMENT_FAILED));
+
+        mockMvc.perform(post("/api/bookings/5/pay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paymentMethod\":\"CREDIT_CARD\",\"simulate\":\"FAILED\"}"))
+                .andExpect(status().isPaymentRequired())
+                .andExpect(jsonPath("$.code").value("PAYMENT_001"));
+    }
+
+    @Test
+    void payBooking_MissingPaymentMethod_Returns400() throws Exception {
+        mockMvc.perform(post("/api/bookings/5/pay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(bookingService);
+    }
+
+    @Test
+    void payBooking_Expired_Returns409() throws Exception {
+        when(bookingService.payBooking(5L, PaymentMethod.E_WALLET, false))
+                .thenThrow(new AppException(ErrorCode.BOOKING_EXPIRED));
+
+        mockMvc.perform(post("/api/bookings/5/pay")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"paymentMethod\":\"E_WALLET\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BOOKING_003"));
     }
 }

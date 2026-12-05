@@ -1,6 +1,7 @@
 package com.manhthang.cineseat.service;
 
 import com.manhthang.cineseat.dto.response.BookingResponse;
+import com.manhthang.cineseat.enums.PaymentMethod;
 
 import java.util.Set;
 
@@ -14,4 +15,6 @@ public interface BookingService {
      * Idempotent: an already CANCELLED or EXPIRED booking is left as is.
      */
     void cancelBooking(Long bookingId);
+
+    BookingResponse payBooking(Long bookingId, PaymentMethod method, boolean simulateFailure);
 }

@@ -7,9 +7,11 @@ import com.manhthang.cineseat.entity.ShowtimeSeat;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.PaymentMethod;
 import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.BookingRepository;
+import com.manhthang.cineseat.repository.BookingSeatRepository;
 import com.manhthang.cineseat.repository.ShowtimeRepository;
 import com.manhthang.cineseat.repository.ShowtimeSeatRepository;
 import com.manhthang.cineseat.service.BookingService;
@@ -43,20 +45,10 @@ public class BookingServiceImpl implements BookingService {
     private final ShowtimeRepository showtimeRepository;
     private final ShowtimeSeatRepository showtimeSeatRepository;
     private final BookingRepository bookingRepository;
+    private final BookingSeatRepository bookingSeatRepository;
     private final SeatHoldWriter seatHoldWriter;
 
-    /**
-     * Holds the seats in two layers, then creates the booking with them:
-     * <ol>
-     *   <li>Redis SETNX per seat: fast rejection when users click the same seat at once.</li>
-     *   <li>One DB transaction (see {@link SeatHoldWriter}): booking + conditional UPDATE of
-     *       every seat, the source of truth.</li>
-     * </ol>
-     * If any step fails, the Redis locks taken by this request are released.
-     *
-     * <p>Intentionally not {@code @Transactional}: the DB transaction must commit
-     * inside the try block, so that a commit failure still releases the Redis locks.
-     */
+
     @Override
     public BookingResponse createBooking(Long showtimeId, Set<Long> seatIds) {
         Users currentUser = SecurityUtils.getRequiredCurrentUser();
@@ -83,11 +75,7 @@ public class BookingServiceImpl implements BookingService {
         }
 
         Instant expiresAt = now.plus(HOLD_TTL);
-        // Value of the Redis locks: lets a request release only the locks it owns.
         String holdToken = UUID.randomUUID() + ":" + currentUser.getId();
-        // Every request locks seats in the same (ascending) order. Without it, requests for
-        // overlapping seats can each lock one seat and wait for a neighbour's seat in a circle,
-        // so all of them fail. Found by SeatHoldConcurrencyTest.
         List<Long> orderedSeatIds = seatIds.stream().sorted().toList();
         List<String> acquiredKeys = new ArrayList<>();
         Booking booking;
@@ -115,11 +103,7 @@ public class BookingServiceImpl implements BookingService {
                 orderedSeatIds, booking.getTotalAmount(), booking.getExpiresAt());
     }
 
-    /**
-     * Cancels in the same order of trust as holding: the database first (source of
-     * truth), then the Redis locks with the token-checked Lua script, so a lock that
-     * expired and was taken by another user in the meantime is never deleted.
-     */
+
     @Override
     public void cancelBooking(Long bookingId) {
         Users currentUser = SecurityUtils.getRequiredCurrentUser();
@@ -154,6 +138,51 @@ public class BookingServiceImpl implements BookingService {
         releaseRedisLocks(booking.getShowtime().getId(), heldSeats);
     }
 
+    @Override
+    public BookingResponse payBooking(Long bookingId, PaymentMethod method, boolean simulateFailure) {
+        Users currentUser = SecurityUtils.getRequiredCurrentUser();
+        Booking booking = bookingRepository.findByIdAndUserIdAndDeletedFalse(bookingId, currentUser.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.BOOKING_NOT_FOUND));
+        Instant now = Instant.now();
+
+        switch (booking.getStatus()) {
+            case CONFIRMED -> {
+                return toResponse(booking);
+            }
+            case CANCELLED -> throw new AppException(ErrorCode.BOOKING_NOT_PENDING);
+            case EXPIRED -> throw new AppException(ErrorCode.BOOKING_EXPIRED);
+            case PENDING -> {
+                if (!booking.getExpiresAt().isAfter(now)) {
+                    throw new AppException(ErrorCode.BOOKING_EXPIRED);
+                }
+            }
+        }
+
+        if (simulateFailure) {
+            seatHoldWriter.recordFailedPayment(bookingId, booking.getTotalAmount(), method);
+            throw new AppException(ErrorCode.PAYMENT_FAILED);
+        }
+
+        if (!seatHoldWriter.confirmPaidBooking(bookingId, booking.getTotalAmount(), method, now)) {
+            Booking current = bookingRepository.findById(bookingId)
+                    .orElseThrow(() -> new AppException(ErrorCode.BOOKING_NOT_FOUND));
+            return switch (current.getStatus()) {
+                case CONFIRMED -> toResponse(current);
+                case CANCELLED -> throw new AppException(ErrorCode.BOOKING_NOT_PENDING);
+                case PENDING, EXPIRED -> throw new AppException(ErrorCode.BOOKING_EXPIRED);
+            };
+        }
+
+        booking.setStatus(BookingStatus.CONFIRMED);
+        return toResponse(booking);
+    }
+
+    private BookingResponse toResponse(Booking booking) {
+        return new BookingResponse(booking.getId(), booking.getShowtime().getId(), booking.getStatus(),
+                bookingSeatRepository.findSeatIdsByBookingId(booking.getId()),
+                booking.getTotalAmount(), booking.getExpiresAt());
+    }
+
     private void releaseRedisLocks(Long showtimeId, List<ShowtimeSeat> seats) {
         Map<String, List<String>> keysByToken = seats.stream()
                 .filter(seat -> seat.getHoldToken() != null)
@@ -171,19 +200,12 @@ public class BookingServiceImpl implements BookingService {
         });
     }
 
-    /**
-     * The hash tag {showtimeId} keeps all seats of one showtime in the same Redis
-     * Cluster slot, so the multi-key release script remains valid.
-     */
+
     private static String holdKey(Long showtimeId, Long seatId) {
         return HOLD_KEY_PREFIX + "{" + showtimeId + "}:" + seatId;
     }
 
-    /**
-     * AVAILABLE seats can be held. A HELD seat whose hold has already expired can be
-     * taken over too: a safety net until the expiry job has freed it.
-     * SOLD and BLOCKED seats can never be held.
-     */
+
     static boolean isHoldable(ShowtimeSeat seat, Instant now) {
         return switch (seat.getStatus()) {
             case AVAILABLE -> true;
@@ -196,8 +218,6 @@ public class BookingServiceImpl implements BookingService {
         try {
             stringRedisTemplate.execute(releaseSeatHoldsScript, keys, holdToken);
         } catch (Exception releaseException) {
-            // Preserve the business/database failure that caused the rollback.
-            // Redis TTL is the final fallback if cleanup itself is unavailable.
             originalException.addSuppressed(releaseException);
         }
     }
