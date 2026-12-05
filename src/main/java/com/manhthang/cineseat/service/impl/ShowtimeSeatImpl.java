@@ -64,9 +64,13 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
 
         Instant expiresAt = now.plus(HOLD_TTL);
         String holdToken = UUID.randomUUID() + ":" + currentUser.getId();
+        // Every request locks seats in the same (ascending) order. Without it, requests for
+        // overlapping seats can each lock one seat and wait for a neighbour's seat in a circle,
+        // so all of them fail. Found by SeatHoldConcurrencyTest.
+        List<Long> orderedSeatIds = seatIds.stream().sorted().toList();
         List<String> acquiredKeys = new ArrayList<>();
         try {
-            for (Long seatId : seatIds) {
+            for (Long seatId : orderedSeatIds) {
                 String redisKey = holdKey(showtime.getId(), seatId);
                 Boolean acquired = stringRedisTemplate.opsForValue()
                         .setIfAbsent(redisKey, holdToken, HOLD_TTL);
@@ -76,7 +80,7 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
                 acquiredKeys.add(redisKey);
             }
             // Called through the injected bean (a Spring proxy), so @Transactional applies.
-            seatHoldWriter.markSeatsAsHeld(currentUser, showtime.getId(), seatIds, holdToken, now, expiresAt);
+            seatHoldWriter.markSeatsAsHeld(currentUser, showtime.getId(), orderedSeatIds, holdToken, now, expiresAt);
         } catch (RuntimeException e) {
             if (!acquiredKeys.isEmpty()) {
                 safelyRelease(acquiredKeys, holdToken, e);
@@ -88,7 +92,7 @@ public class ShowtimeSeatImpl implements ShowtimeSeatService {
                 .map(ShowtimeSeat::getPrice)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        return new HoldSeatResponse(holdToken, showtime.getId(), List.copyOf(seatIds), totalPrice, expiresAt);
+        return new HoldSeatResponse(holdToken, showtime.getId(), orderedSeatIds, totalPrice, expiresAt);
     }
 
 
