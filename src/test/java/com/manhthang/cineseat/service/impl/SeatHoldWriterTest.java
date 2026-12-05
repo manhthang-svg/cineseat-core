@@ -210,4 +210,20 @@ class SeatHoldWriterTest {
         assertThat(payment.getValue().getPaidAt()).isNull();
         verify(bookingRepository, never()).confirmIfPending(any(), any(), any(), any());
     }
+
+    @Test
+    void expireOverdueBooking_WhenStillPendingAndOverdue_ExpiresAndFreesSeats() {
+        when(bookingRepository.expireIfOverdue(5L, BookingStatus.PENDING, BookingStatus.EXPIRED, now)).thenReturn(1);
+
+        assertThat(seatHoldWriter.expireOverdueBooking(5L, now)).isTrue();
+        verify(showtimeSeatRepository).releaseSeatsOfBooking(5L, ShowtimeSeatStatus.HELD, ShowtimeSeatStatus.AVAILABLE);
+    }
+
+    @Test
+    void expireOverdueBooking_WhenPaidOrCancelledMeanwhile_LeavesSeatsAlone() {
+        when(bookingRepository.expireIfOverdue(5L, BookingStatus.PENDING, BookingStatus.EXPIRED, now)).thenReturn(0);
+
+        assertThat(seatHoldWriter.expireOverdueBooking(5L, now)).isFalse();
+        verify(showtimeSeatRepository, never()).releaseSeatsOfBooking(any(), any(), any());
+    }
 }

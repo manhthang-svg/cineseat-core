@@ -9,6 +9,7 @@ import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.UserRepository;
 import com.manhthang.cineseat.security.user.CustomUserDetails;
 import com.manhthang.cineseat.service.BookingService;
+import com.manhthang.cineseat.service.impl.BookingExpiryJob;
 import com.manhthang.cineseat.service.impl.SeatHoldWriter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,6 +57,8 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
     private BookingService bookingService;
     @Autowired
     private SeatHoldWriter seatHoldWriter;
+    @Autowired
+    private BookingExpiryJob bookingExpiryJob;
     @Autowired
     private UserRepository userRepository;
     @Autowired
@@ -354,6 +357,83 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
         assertThat(soldSeats()).isEmpty();
     }
 
+    @Test
+    void expiryJob_ExpiresOnlyOverdueBookingsAndFreesTheirSeats() {
+        BookingResponse overdue = asUser(users.get(0),
+                () -> bookingService.createBooking(showtimeId, Set.of(seatIds.get(0), seatIds.get(1))));
+        BookingResponse active = asUser(users.get(1), () -> bookingService.createBooking(showtimeId, Set.of(seatIds.get(2))));
+        makeOverdue(overdue.bookingId());
+
+        assertThat(bookingExpiryJob.expireOverdueBookings()).isEqualTo(1);
+
+        assertThat(bookingStatus(overdue.bookingId())).isEqualTo("EXPIRED");
+        assertThat(bookingStatus(active.bookingId())).isEqualTo("PENDING");
+        assertThat(heldSeats()).containsExactly(Map.entry(seatIds.get(2), active.bookingId()));
+        assertThat(bookingExpiryJob.expireOverdueBookings()).isZero();
+    }
+
+    @Test
+    void expiryJobOnManyInstancesAtOnce_ExpiresEachBookingOnce() throws Exception {
+        List<Long> bookingIds = new ArrayList<>();
+        for (int i = 0; i < seatIds.size(); i++) {
+            Long seat = seatIds.get(i);
+            BookingResponse booking = asUser(users.get(i), () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+            makeOverdue(booking.bookingId());
+            bookingIds.add(booking.bookingId());
+        }
+
+        List<Outcome<Integer>> outcomes = runConcurrently(5, i -> bookingExpiryJob::expireOverdueBookings);
+
+        assertThat(outcomes).allSatisfy(outcome -> assertThat(outcome.error()).isNull());
+        assertThat(successes(outcomes).stream().mapToInt(Integer::intValue).sum()).isEqualTo(seatIds.size());
+        assertThat(bookingIds).allSatisfy(id -> assertThat(bookingStatus(id)).isEqualTo("EXPIRED"));
+        assertThat(heldSeats()).isEmpty();
+    }
+
+    @Test
+    void expiryJobAndPaymentAtTheSameTime_ExactlyOneWins() throws Exception {
+        for (Long seat : seatIds) {
+            BookingResponse booking = asUser(users.get(0), () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+            makeOverdue(booking.bookingId());
+            // A payment whose clock is behind still sees the booking as not overdue, so both are eligible.
+            Instant lateClock = Instant.now().minusSeconds(7200);
+
+            List<Outcome<Boolean>> outcomes = runConcurrently(2, i -> () -> i == 0
+                    ? seatHoldWriter.confirmPaidBooking(booking.bookingId(), BigDecimal.TEN, PaymentMethod.E_WALLET, lateClock)
+                    : seatHoldWriter.expireOverdueBooking(booking.bookingId(), Instant.now()));
+
+            assertThat(outcomes).allSatisfy(outcome -> assertThat(outcome.error()).isNull());
+            boolean paid = outcomes.get(0).value();
+            boolean expired = outcomes.get(1).value();
+            assertThat(paid ^ expired).as("exactly one of pay / expire wins").isTrue();
+
+            if (paid) {
+                assertThat(bookingStatus(booking.bookingId())).isEqualTo("CONFIRMED");
+                assertThat(soldSeats()).contains(seat);
+                assertThat(paymentStatuses(booking.bookingId())).containsExactly("SUCCESS");
+            } else {
+                assertThat(bookingStatus(booking.bookingId())).isEqualTo("EXPIRED");
+                assertThat(soldSeats()).doesNotContain(seat);
+                assertThat(paymentStatuses(booking.bookingId())).isEmpty();
+            }
+            assertThat(heldSeats()).doesNotContainKey(seat);
+        }
+    }
+
+    @Test
+    void expiryJob_DoesNotFreeASeatAlreadyTakenOverByAnotherBooking() {
+        Long seat = seatIds.getFirst();
+        BookingResponse aliceBooking = asUser(users.get(0), () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+        makeOverdue(aliceBooking.bookingId());
+        redis.delete(holdKey(seat));
+        BookingResponse bobBooking = asUser(users.get(1), () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+
+        assertThat(bookingExpiryJob.expireOverdueBookings()).isEqualTo(1);
+
+        assertThat(bookingStatus(aliceBooking.bookingId())).isEqualTo("EXPIRED");
+        assertThat(heldSeats()).containsExactly(Map.entry(seat, bobBooking.bookingId()));
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private record Outcome<T>(T value, Throwable error) {
@@ -442,6 +522,12 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
     private List<Long> pendingBookingIds() {
         return jdbc.queryForList("SELECT id FROM bookings WHERE showtime_id = ? AND status = 'PENDING'",
                 Long.class, showtimeId);
+    }
+
+    private void makeOverdue(Long bookingId) {
+        jdbc.update("UPDATE bookings SET expires_at = expires_at - INTERVAL 1 HOUR WHERE id = ?", bookingId);
+        jdbc.update("UPDATE showtime_seats SET hold_expires_at = hold_expires_at - INTERVAL 1 HOUR WHERE booking_id = ?",
+                bookingId);
     }
 
     private List<Long> soldSeats() {

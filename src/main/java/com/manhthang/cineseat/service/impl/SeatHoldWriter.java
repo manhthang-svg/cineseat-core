@@ -106,6 +106,16 @@ public class SeatHoldWriter {
     }
 
     @Transactional
+    public boolean expireOverdueBooking(Long bookingId, Instant now) {
+        int updated = bookingRepository.expireIfOverdue(bookingId, BookingStatus.PENDING, BookingStatus.EXPIRED, now);
+        if (updated != 1) {
+            return false;
+        }
+        showtimeSeatRepository.releaseSeatsOfBooking(bookingId, ShowtimeSeatStatus.HELD, ShowtimeSeatStatus.AVAILABLE);
+        return true;
+    }
+
+    @Transactional
     public void recordFailedPayment(Long bookingId, BigDecimal amount, PaymentMethod method) {
         savePayment(bookingId, amount, method, PaymentStatus.FAILED, null);
     }
