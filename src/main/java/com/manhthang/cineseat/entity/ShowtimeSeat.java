@@ -55,4 +55,7 @@ public class ShowtimeSeat extends AbstractEntity {
 
     @Column(name = "hold_expires_at")
     private Instant holdExpiresAt;
+
+    @Column(name = "hold_token", length = 64)
+    private String holdToken;
 }

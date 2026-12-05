@@ -25,8 +25,10 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -145,6 +147,14 @@ class ShowtimeControllerTest {
                         .content("{\"seatIds\":[12]}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("SEAT_004"));
+    }
+
+    @Test
+    void releaseHold_Success_Returns204() throws Exception {
+        mockMvc.perform(delete("/api/showtimes/1/holds/3f1c-uuid:42"))
+                .andExpect(status().isNoContent());
+
+        verify(showtimeSeatService).releaseHold(1L, "3f1c-uuid:42");
     }
 
     @Test

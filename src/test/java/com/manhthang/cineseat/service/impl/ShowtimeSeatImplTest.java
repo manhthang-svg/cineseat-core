@@ -4,8 +4,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.core.script.RedisScript;
@@ -30,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -37,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -109,7 +114,7 @@ class ShowtimeSeatImplTest {
         // Bug #2: the showtime id (not the showtime_seats id) must reach the UPDATE.
         verify(seatHoldWriter).markSeatsAsHeld(
                 argThat(user -> USER_ID.equals(user.getId())),
-                eq(SHOWTIME_ID), eq(seatIds), any(Instant.class), eq(response.expiresAt()));
+                eq(SHOWTIME_ID), eq(seatIds), eq(response.holdToken()), any(Instant.class), eq(response.expiresAt()));
         verify(stringRedisTemplate, never()).execute(eq(releaseSeatHoldsScript), anyList(), any(Object[].class));
     }
 
@@ -145,7 +150,7 @@ class ShowtimeSeatImplTest {
         givenAllRedisLocksSucceed();
         // Bug #4: SeatHoldWriter throws when an UPDATE matched 0 rows.
         doThrow(new AppException(ErrorCode.SEAT_ALREADY_BOOKED))
-                .when(seatHoldWriter).markSeatsAsHeld(any(), any(), any(), any(), any());
+                .when(seatHoldWriter).markSeatsAsHeld(any(), any(), any(), any(), any(), any());
 
         assertThatThrownBy(() -> showtimeSeatService.holdSeats(SHOWTIME_ID, seatIds))
                 .isInstanceOf(AppException.class)
@@ -169,7 +174,7 @@ class ShowtimeSeatImplTest {
         HoldSeatResponse response = showtimeSeatService.holdSeats(SHOWTIME_ID, seatIds);
 
         assertThat(response.seatIds()).containsExactly(11L, 12L);
-        verify(seatHoldWriter).markSeatsAsHeld(any(), eq(SHOWTIME_ID), eq(seatIds), any(), any());
+        verify(seatHoldWriter).markSeatsAsHeld(any(), eq(SHOWTIME_ID), eq(seatIds), anyString(), any(), any());
     }
 
     @Test
@@ -216,6 +221,66 @@ class ShowtimeSeatImplTest {
         assertThatThrownBy(() -> showtimeSeatService.holdSeats(SHOWTIME_ID, seatIds))
                 .isInstanceOf(AppException.class)
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.SHOWTIME_NOT_FOUND);
+    }
+
+    // ---------- releaseHold ----------
+
+    private static final String HOLD_TOKEN = "3f1c-uuid:" + USER_ID;
+
+    @Test
+    void releaseHold_Success_ReleasesDbFirstThenRedisLocksWithToken() {
+        when(showtimeSeatRepository.findHeldSeatIds(eq(SHOWTIME_ID), eq(HOLD_TOKEN),
+                argThat(user -> USER_ID.equals(user.getId())), eq(ShowtimeSeatStatus.HELD)))
+                .thenReturn(List.of(11L, 12L));
+        when(seatHoldWriter.releaseSeats(any(), eq(SHOWTIME_ID), eq(HOLD_TOKEN))).thenReturn(2);
+
+        showtimeSeatService.releaseHold(SHOWTIME_ID, HOLD_TOKEN);
+
+        InOrder inOrder = inOrder(seatHoldWriter, stringRedisTemplate);
+        inOrder.verify(seatHoldWriter).releaseSeats(
+                argThat(user -> USER_ID.equals(user.getId())), eq(SHOWTIME_ID), eq(HOLD_TOKEN));
+        // Token-checked Lua script, never a plain DEL.
+        inOrder.verify(stringRedisTemplate).execute(
+                eq(releaseSeatHoldsScript),
+                eq(List.of("seat:hold:{7}:11", "seat:hold:{7}:12")),
+                eq(HOLD_TOKEN));
+        verify(stringRedisTemplate, never()).delete(anyList());
+    }
+
+    @Test
+    void releaseHold_WhenNothingHeldUnderToken_DoesNothing() {
+        // Already released, expired and taken over, someone else's token, or a SOLD seat
+        // (the query only returns HELD seats of this user).
+        when(showtimeSeatRepository.findHeldSeatIds(any(), any(), any(), any())).thenReturn(List.of());
+
+        showtimeSeatService.releaseHold(SHOWTIME_ID, HOLD_TOKEN);
+
+        verifyNoInteractions(seatHoldWriter, stringRedisTemplate);
+    }
+
+    @Test
+    void releaseHold_WhenRedisFails_StillSucceedsBecauseDbIsReleased() {
+        when(showtimeSeatRepository.findHeldSeatIds(any(), any(), any(), any())).thenReturn(List.of(11L));
+        when(seatHoldWriter.releaseSeats(any(), any(), any())).thenReturn(1);
+        when(stringRedisTemplate.execute(eq(releaseSeatHoldsScript), anyList(), any(Object[].class)))
+                .thenThrow(new RedisConnectionFailureException("redis down"));
+
+        assertThatCode(() -> showtimeSeatService.releaseHold(SHOWTIME_ID, HOLD_TOKEN))
+                .doesNotThrowAnyException();
+
+        verify(seatHoldWriter).releaseSeats(any(), eq(SHOWTIME_ID), eq(HOLD_TOKEN));
+    }
+
+    @Test
+    void releaseHold_WhenDbFails_DoesNotTouchRedis() {
+        when(showtimeSeatRepository.findHeldSeatIds(any(), any(), any(), any())).thenReturn(List.of(11L));
+        when(seatHoldWriter.releaseSeats(any(), any(), any()))
+                .thenThrow(new DataAccessResourceFailureException("db down"));
+
+        assertThatThrownBy(() -> showtimeSeatService.releaseHold(SHOWTIME_ID, HOLD_TOKEN))
+                .isInstanceOf(DataAccessResourceFailureException.class);
+
+        verifyNoInteractions(stringRedisTemplate);
     }
 
     private void givenShowtimeWithSeats(ShowtimeSeat... seats) {

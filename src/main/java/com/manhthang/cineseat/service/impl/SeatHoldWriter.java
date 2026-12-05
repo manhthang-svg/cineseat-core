@@ -12,34 +12,23 @@ import com.manhthang.cineseat.repository.ShowtimeSeatRepository;
 import java.time.Instant;
 import java.util.Collection;
 
-/**
- * Database part of a seat hold, kept in its own bean on purpose.
- *
- * <p>{@code @Transactional} only works when the call goes through the Spring proxy.
- * {@link ShowtimeSeatImpl} calls this bean through an injected field (the proxy),
- * so a transaction is opened here. A self call inside ShowtimeSeatImpl would
- * bypass the proxy and run every UPDATE without a transaction.
- */
+
 @Component
 @RequiredArgsConstructor
 public class SeatHoldWriter {
 
     private final ShowtimeSeatRepository showtimeSeatRepository;
 
-    /**
-     * Marks all seats as HELD in one transaction: either every seat is held or none is.
-     *
-     * @throws AppException SEAT_ALREADY_BOOKED if any seat was taken meanwhile;
-     *                      the exception rolls back the seats already updated
-     */
+
     @Transactional
     public void markSeatsAsHeld(Users user, Long showtimeId, Collection<Long> seatIds,
-                                Instant now, Instant expiresAt) {
+                                String holdToken, Instant now, Instant expiresAt) {
         for (Long seatId : seatIds) {
             int updated = showtimeSeatRepository.holdSeatIfAvailable(
                     showtimeId,
                     seatId,
                     user,
+                    holdToken,
                     ShowtimeSeatStatus.HELD,
                     ShowtimeSeatStatus.AVAILABLE,
                     now,
@@ -51,5 +40,17 @@ public class SeatHoldWriter {
                 throw new AppException(ErrorCode.SEAT_ALREADY_BOOKED);
             }
         }
+    }
+
+
+    @Transactional
+    public int releaseSeats(Users user, Long showtimeId, String holdToken) {
+        return showtimeSeatRepository.releaseHeldSeats(
+                showtimeId,
+                holdToken,
+                user,
+                ShowtimeSeatStatus.HELD,
+                ShowtimeSeatStatus.AVAILABLE
+        );
     }
 }
