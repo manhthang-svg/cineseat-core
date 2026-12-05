@@ -2,6 +2,7 @@ package com.manhthang.cineseat.repository;
 
 import com.manhthang.cineseat.entity.Booking;
 import com.manhthang.cineseat.enums.BookingStatus;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -63,4 +64,30 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
               AND b.deleted = false
             """)
     int expireIfOverdue(Long id, BookingStatus pending, BookingStatus expired, Instant now);
+
+    @Query(value = """
+            SELECT b
+            FROM Booking b
+            JOIN FETCH b.showtime st
+            JOIN FETCH st.movie
+            JOIN FETCH st.room r
+            JOIN FETCH r.cinema
+            WHERE b.user.id = :userId
+              AND b.deleted = false
+            """,
+            countQuery = "SELECT COUNT(b) FROM Booking b WHERE b.user.id = :userId AND b.deleted = false")
+    Page<Booking> findPageWithShowtimeByUserId(Long userId, Pageable pageable);
+
+    @Query("""
+            SELECT b
+            FROM Booking b
+            JOIN FETCH b.showtime st
+            JOIN FETCH st.movie
+            JOIN FETCH st.room r
+            JOIN FETCH r.cinema
+            WHERE b.id = :id
+              AND b.user.id = :userId
+              AND b.deleted = false
+            """)
+    Optional<Booking> findDetailByIdAndUserId(Long id, Long userId);
 }
