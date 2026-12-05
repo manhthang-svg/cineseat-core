@@ -8,9 +8,11 @@ import com.manhthang.cineseat.entity.ShowtimeSeat;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.PaymentMethod;
 import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.BookingRepository;
+import com.manhthang.cineseat.repository.BookingSeatRepository;
 import com.manhthang.cineseat.repository.ShowtimeRepository;
 import com.manhthang.cineseat.repository.ShowtimeSeatRepository;
 import com.manhthang.cineseat.security.user.CustomUserDetails;
@@ -73,6 +75,8 @@ class BookingServiceImplTest {
     @Mock
     private BookingRepository bookingRepository;
     @Mock
+    private BookingSeatRepository bookingSeatRepository;
+    @Mock
     private SeatHoldWriter seatHoldWriter;
 
     private BookingServiceImpl bookingService;
@@ -86,6 +90,7 @@ class BookingServiceImplTest {
                 showtimeRepository,
                 showtimeSeatRepository,
                 bookingRepository,
+                bookingSeatRepository,
                 seatHoldWriter
         );
 
@@ -347,6 +352,116 @@ class BookingServiceImplTest {
                 .isInstanceOf(DataAccessResourceFailureException.class);
 
         verifyNoInteractions(stringRedisTemplate);
+    }
+
+    // ---------- payBooking ----------
+
+    @Test
+    void payBooking_Pending_ConfirmsAndReturnsConfirmedBooking() {
+        givenOwnPendingBooking(Instant.now().plusSeconds(300));
+        when(seatHoldWriter.confirmPaidBooking(eq(BOOKING_ID), eq(BigDecimal.valueOf(180_000)),
+                eq(PaymentMethod.E_WALLET), any(Instant.class))).thenReturn(true);
+        when(bookingSeatRepository.findSeatIdsByBookingId(BOOKING_ID)).thenReturn(List.of(11L, 12L));
+
+        BookingResponse response = bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false);
+
+        assertThat(response.status()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(response.seatIds()).containsExactly(11L, 12L);
+        assertThat(response.totalAmount()).isEqualByComparingTo("180000");
+        verify(seatHoldWriter, never()).recordFailedPayment(any(), any(), any());
+        verifyNoInteractions(stringRedisTemplate);
+    }
+
+    @Test
+    void payBooking_AlreadyConfirmed_ReturnsItWithoutPayingAgain() {
+        givenOwnBooking(BookingStatus.CONFIRMED);
+
+        BookingResponse response = bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false);
+
+        assertThat(response.status()).isEqualTo(BookingStatus.CONFIRMED);
+        verifyNoInteractions(seatHoldWriter);
+    }
+
+    @Test
+    void payBooking_OfAnotherUser_IsNotFound() {
+        when(bookingRepository.findByIdAndUserIdAndDeletedFalse(BOOKING_ID, USER_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_NOT_FOUND);
+        verifyNoInteractions(seatHoldWriter);
+    }
+
+    @Test
+    void payBooking_Cancelled_IsRejected() {
+        givenOwnBooking(BookingStatus.CANCELLED);
+
+        assertThatThrownBy(() -> bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_NOT_PENDING);
+        verifyNoInteractions(seatHoldWriter);
+    }
+
+    @Test
+    void payBooking_PendingButPastDeadline_IsExpired() {
+        givenOwnPendingBooking(Instant.now().minusSeconds(1));
+
+        assertThatThrownBy(() -> bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_EXPIRED);
+        verifyNoInteractions(seatHoldWriter);
+    }
+
+    @Test
+    void payBooking_SimulatedFailure_RecordsFailedPaymentAndKeepsBookingPending() {
+        givenOwnPendingBooking(Instant.now().plusSeconds(300));
+
+        assertThatThrownBy(() -> bookingService.payBooking(BOOKING_ID, PaymentMethod.CREDIT_CARD, true))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.PAYMENT_FAILED);
+
+        verify(seatHoldWriter).recordFailedPayment(BOOKING_ID, BigDecimal.valueOf(180_000), PaymentMethod.CREDIT_CARD);
+        verify(seatHoldWriter, never()).confirmPaidBooking(any(), any(), any(), any());
+    }
+
+    @Test
+    void payBooking_WhenAnotherRequestPaidFirst_ReturnsConfirmed() {
+        givenOwnPendingBooking(Instant.now().plusSeconds(300));
+        when(seatHoldWriter.confirmPaidBooking(any(), any(), any(), any())).thenReturn(false);
+        when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(booking(BookingStatus.CONFIRMED)));
+
+        BookingResponse response = bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false);
+
+        assertThat(response.status()).isEqualTo(BookingStatus.CONFIRMED);
+    }
+
+    @Test
+    void payBooking_WhenCancelledMeanwhile_IsRejected() {
+        givenOwnPendingBooking(Instant.now().plusSeconds(300));
+        when(seatHoldWriter.confirmPaidBooking(any(), any(), any(), any())).thenReturn(false);
+        when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(booking(BookingStatus.CANCELLED)));
+
+        assertThatThrownBy(() -> bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_NOT_PENDING);
+    }
+
+    @Test
+    void payBooking_WhenDeadlinePassedMeanwhile_IsExpired() {
+        givenOwnPendingBooking(Instant.now().plusSeconds(300));
+        when(seatHoldWriter.confirmPaidBooking(any(), any(), any(), any())).thenReturn(false);
+        when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(booking(BookingStatus.PENDING)));
+
+        assertThatThrownBy(() -> bookingService.payBooking(BOOKING_ID, PaymentMethod.E_WALLET, false))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_EXPIRED);
+    }
+
+    private void givenOwnPendingBooking(Instant expiresAt) {
+        Booking booking = booking(BookingStatus.PENDING);
+        booking.setTotalAmount(BigDecimal.valueOf(180_000));
+        booking.setExpiresAt(expiresAt);
+        when(bookingRepository.findByIdAndUserIdAndDeletedFalse(BOOKING_ID, USER_ID)).thenReturn(Optional.of(booking));
     }
 
     // ---------- helpers ----------

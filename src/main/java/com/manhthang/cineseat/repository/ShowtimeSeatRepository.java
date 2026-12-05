@@ -84,4 +84,21 @@ public interface ShowtimeSeatRepository extends JpaRepository<ShowtimeSeat, Long
             ShowtimeSeatStatus heldStatus,
             ShowtimeSeatStatus availableStatus
     );
+
+    @Modifying
+    @Query("""
+    UPDATE ShowtimeSeat s
+    SET s.status = :soldStatus,
+        s.holdBy = null,
+        s.holdExpiresAt = null,
+        s.holdToken = null
+    WHERE s.booking.id = :bookingId
+      AND s.status = :heldStatus
+      AND s.deleted = false
+    """)
+    int sellSeatsOfBooking(
+            Long bookingId,
+            ShowtimeSeatStatus heldStatus,
+            ShowtimeSeatStatus soldStatus
+    );
 }

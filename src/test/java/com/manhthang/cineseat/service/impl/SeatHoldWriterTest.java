@@ -2,15 +2,19 @@ package com.manhthang.cineseat.service.impl;
 
 import com.manhthang.cineseat.entity.Booking;
 import com.manhthang.cineseat.entity.BookingSeat;
+import com.manhthang.cineseat.entity.Payment;
 import com.manhthang.cineseat.entity.Seat;
 import com.manhthang.cineseat.entity.Showtime;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.PaymentMethod;
+import com.manhthang.cineseat.enums.PaymentStatus;
 import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.BookingRepository;
 import com.manhthang.cineseat.repository.BookingSeatRepository;
+import com.manhthang.cineseat.repository.PaymentRepository;
 import com.manhthang.cineseat.repository.SeatRepository;
 import com.manhthang.cineseat.repository.ShowtimeRepository;
 import com.manhthang.cineseat.repository.ShowtimeSeatRepository;
@@ -38,6 +42,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -54,6 +59,8 @@ class SeatHoldWriterTest {
     private ShowtimeRepository showtimeRepository;
     @Mock
     private SeatRepository seatRepository;
+    @Mock
+    private PaymentRepository paymentRepository;
 
     @InjectMocks
     private SeatHoldWriter seatHoldWriter;
@@ -150,5 +157,57 @@ class SeatHoldWriterTest {
         assertThat(seatHoldWriter.cancelPendingBooking(5L)).isFalse();
 
         verify(showtimeSeatRepository, never()).releaseSeatsOfBooking(any(), any(), any());
+    }
+
+    @Test
+    void confirmPaidBooking_WhenPending_SellsSeatsAndSavesSuccessfulPayment() {
+        when(bookingRepository.confirmIfPending(5L, BookingStatus.PENDING, BookingStatus.CONFIRMED, now)).thenReturn(1);
+        when(showtimeSeatRepository.sellSeatsOfBooking(5L, ShowtimeSeatStatus.HELD, ShowtimeSeatStatus.SOLD)).thenReturn(2);
+        when(bookingSeatRepository.countByBookingIdAndDeletedFalse(5L)).thenReturn(2L);
+
+        boolean confirmed = seatHoldWriter.confirmPaidBooking(5L, BigDecimal.valueOf(180_000), PaymentMethod.E_WALLET, now);
+
+        assertThat(confirmed).isTrue();
+        ArgumentCaptor<Payment> payment = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository).save(payment.capture());
+        assertThat(payment.getValue().getStatus()).isEqualTo(PaymentStatus.SUCCESS);
+        assertThat(payment.getValue().getAmount()).isEqualByComparingTo("180000");
+        assertThat(payment.getValue().getPaymentMethod()).isEqualTo(PaymentMethod.E_WALLET);
+        assertThat(payment.getValue().getTransactionId()).startsWith("MOCK-");
+        assertThat(payment.getValue().getPaidAt()).isEqualTo(now);
+    }
+
+    @Test
+    void confirmPaidBooking_WhenNoLongerPending_ChangesNothing() {
+        when(bookingRepository.confirmIfPending(5L, BookingStatus.PENDING, BookingStatus.CONFIRMED, now)).thenReturn(0);
+
+        boolean confirmed = seatHoldWriter.confirmPaidBooking(5L, BigDecimal.TEN, PaymentMethod.E_WALLET, now);
+
+        assertThat(confirmed).isFalse();
+        verify(showtimeSeatRepository, never()).sellSeatsOfBooking(any(), any(), any());
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void confirmPaidBooking_WhenASeatWasTakenOver_ThrowsSoTheWholeTransactionRollsBack() {
+        when(bookingRepository.confirmIfPending(5L, BookingStatus.PENDING, BookingStatus.CONFIRMED, now)).thenReturn(1);
+        when(showtimeSeatRepository.sellSeatsOfBooking(5L, ShowtimeSeatStatus.HELD, ShowtimeSeatStatus.SOLD)).thenReturn(1);
+        when(bookingSeatRepository.countByBookingIdAndDeletedFalse(5L)).thenReturn(2L);
+
+        assertThatThrownBy(() -> seatHoldWriter.confirmPaidBooking(5L, BigDecimal.TEN, PaymentMethod.E_WALLET, now))
+                .isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_EXPIRED);
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void recordFailedPayment_SavesFailedPaymentWithoutPaidAt() {
+        seatHoldWriter.recordFailedPayment(5L, BigDecimal.TEN, PaymentMethod.CREDIT_CARD);
+
+        ArgumentCaptor<Payment> payment = ArgumentCaptor.forClass(Payment.class);
+        verify(paymentRepository).save(payment.capture());
+        assertThat(payment.getValue().getStatus()).isEqualTo(PaymentStatus.FAILED);
+        assertThat(payment.getValue().getPaidAt()).isNull();
+        verify(bookingRepository, never()).confirmIfPending(any(), any(), any(), any());
     }
 }

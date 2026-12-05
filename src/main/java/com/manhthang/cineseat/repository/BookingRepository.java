@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.Optional;
 
 @Repository
@@ -28,4 +29,15 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
               AND b.deleted = false
             """)
     int updateStatusIf(Long id, BookingStatus from, BookingStatus to);
+
+    @Modifying
+    @Query("""
+            UPDATE Booking b
+            SET b.status = :confirmed
+            WHERE b.id = :id
+              AND b.status = :pending
+              AND b.expiresAt > :now
+              AND b.deleted = false
+            """)
+    int confirmIfPending(Long id, BookingStatus pending, BookingStatus confirmed, Instant now);
 }

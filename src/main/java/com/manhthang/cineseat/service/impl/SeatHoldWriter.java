@@ -2,13 +2,17 @@ package com.manhthang.cineseat.service.impl;
 
 import com.manhthang.cineseat.entity.Booking;
 import com.manhthang.cineseat.entity.BookingSeat;
+import com.manhthang.cineseat.entity.Payment;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.PaymentMethod;
+import com.manhthang.cineseat.enums.PaymentStatus;
 import com.manhthang.cineseat.enums.ShowtimeSeatStatus;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.BookingRepository;
 import com.manhthang.cineseat.repository.BookingSeatRepository;
+import com.manhthang.cineseat.repository.PaymentRepository;
 import com.manhthang.cineseat.repository.SeatRepository;
 import com.manhthang.cineseat.repository.ShowtimeRepository;
 import com.manhthang.cineseat.repository.ShowtimeSeatRepository;
@@ -20,11 +24,9 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 
-/**
- * Database side of bookings, in its own bean so that {@code @Transactional} goes
- * through the Spring proxy when {@link BookingServiceImpl} calls it.
- */
+
 @Component
 @RequiredArgsConstructor
 public class SeatHoldWriter {
@@ -34,20 +36,12 @@ public class SeatHoldWriter {
     private final BookingSeatRepository bookingSeatRepository;
     private final ShowtimeRepository showtimeRepository;
     private final SeatRepository seatRepository;
+    private final PaymentRepository paymentRepository;
 
-    /**
-     * In one transaction: creates a PENDING booking, marks every seat HELD for it and
-     * records the booked seats. Any seat taken meanwhile rolls everything back,
-     * the booking included, so there is never a booking without its seats.
-     *
-     * @param priceBySeatId showtime price of each seat, keyed by seat id
-     * @throws AppException SEAT_ALREADY_BOOKED if a seat was taken after the early check
-     */
+
     @Transactional
     public Booking createHeldBooking(Users user, Long showtimeId, Map<Long, BigDecimal> priceBySeatId,
                                      String holdToken, Instant now, Instant expiresAt) {
-        // Ascending order: concurrent transactions lock the same rows in the same order,
-        // so MySQL cannot deadlock between them (it would surface as a 500 instead of a 409).
         Map<Long, BigDecimal> seats = new TreeMap<>(priceBySeatId);
 
         Booking booking = new Booking();
@@ -55,7 +49,6 @@ public class SeatHoldWriter {
         booking.setUser(user);
         booking.setShowtime(showtimeRepository.getReferenceById(showtimeId));
         booking.setTotalAmount(seats.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add));
-        // One deadline for everything: booking, DB hold and Redis lock expire together.
         booking.setExpiresAt(expiresAt);
         bookingRepository.save(booking);
 
@@ -88,11 +81,6 @@ public class SeatHoldWriter {
         return booking;
     }
 
-    /**
-     * Cancels a PENDING booking and gives its seats back, in one transaction.
-     *
-     * @return false if the booking was no longer PENDING (paid, cancelled or expired meanwhile)
-     */
     @Transactional
     public boolean cancelPendingBooking(Long bookingId) {
         int updated = bookingRepository.updateStatusIf(bookingId, BookingStatus.PENDING, BookingStatus.CANCELLED);
@@ -101,5 +89,35 @@ public class SeatHoldWriter {
         }
         showtimeSeatRepository.releaseSeatsOfBooking(bookingId, ShowtimeSeatStatus.HELD, ShowtimeSeatStatus.AVAILABLE);
         return true;
+    }
+
+    @Transactional
+    public boolean confirmPaidBooking(Long bookingId, BigDecimal amount, PaymentMethod method, Instant now) {
+        int updated = bookingRepository.confirmIfPending(bookingId, BookingStatus.PENDING, BookingStatus.CONFIRMED, now);
+        if (updated != 1) {
+            return false;
+        }
+        int sold = showtimeSeatRepository.sellSeatsOfBooking(bookingId, ShowtimeSeatStatus.HELD, ShowtimeSeatStatus.SOLD);
+        if (sold != bookingSeatRepository.countByBookingIdAndDeletedFalse(bookingId)) {
+            throw new AppException(ErrorCode.BOOKING_EXPIRED);
+        }
+        savePayment(bookingId, amount, method, PaymentStatus.SUCCESS, now);
+        return true;
+    }
+
+    @Transactional
+    public void recordFailedPayment(Long bookingId, BigDecimal amount, PaymentMethod method) {
+        savePayment(bookingId, amount, method, PaymentStatus.FAILED, null);
+    }
+
+    private void savePayment(Long bookingId, BigDecimal amount, PaymentMethod method, PaymentStatus status, Instant paidAt) {
+        Payment payment = new Payment();
+        payment.setBooking(bookingRepository.getReferenceById(bookingId));
+        payment.setAmount(amount);
+        payment.setPaymentMethod(method);
+        payment.setStatus(status);
+        payment.setTransactionId("MOCK-" + UUID.randomUUID());
+        payment.setPaidAt(paidAt);
+        paymentRepository.save(payment);
     }
 }
