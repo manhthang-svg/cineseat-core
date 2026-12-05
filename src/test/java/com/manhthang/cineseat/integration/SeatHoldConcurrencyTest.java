@@ -1,12 +1,14 @@
 package com.manhthang.cineseat.integration;
 
-import com.manhthang.cineseat.dto.response.HoldSeatResponse;
+import com.manhthang.cineseat.dto.response.BookingResponse;
 import com.manhthang.cineseat.entity.Users;
+import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
+import com.manhthang.cineseat.enums.PaymentMethod;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.UserRepository;
 import com.manhthang.cineseat.security.user.CustomUserDetails;
-import com.manhthang.cineseat.service.ShowtimeSeatService;
+import com.manhthang.cineseat.service.BookingService;
 import com.manhthang.cineseat.service.impl.SeatHoldWriter;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +21,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,7 +41,7 @@ import java.util.function.IntFunction;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Proves the seat hold rules under real concurrency, against real MySQL and Redis.
+ * Proves the booking rules under real concurrency, against real MySQL and Redis.
  *
  * <p>Calls go through the Spring services (real proxies, transactions, Redis, Lua script).
  * Each thread is signed in as a different user. A {@link CountDownLatch} makes all
@@ -50,7 +53,7 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
     private static final int USERS = 50;
 
     @Autowired
-    private ShowtimeSeatService showtimeSeatService;
+    private BookingService bookingService;
     @Autowired
     private SeatHoldWriter seatHoldWriter;
     @Autowired
@@ -90,12 +93,17 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
     }
 
     @BeforeEach
-    void resetSeatsAndRedis() {
+    void resetSeatsBookingsAndRedis() {
         jdbc.update("""
                 UPDATE showtime_seats
-                SET status = 'AVAILABLE', hold_by = NULL, hold_expires_at = NULL, hold_token = NULL
+                SET status = 'AVAILABLE', hold_by = NULL, hold_expires_at = NULL, hold_token = NULL, booking_id = NULL
                 WHERE showtime_id = ?
                 """, showtimeId);
+        jdbc.update("DELETE p FROM payments p JOIN bookings b ON b.id = p.booking_id WHERE b.showtime_id = ?",
+                showtimeId);
+        jdbc.update("DELETE bs FROM booking_seats bs JOIN bookings b ON b.id = bs.booking_id WHERE b.showtime_id = ?",
+                showtimeId);
+        jdbc.update("DELETE FROM bookings WHERE showtime_id = ?", showtimeId);
         redis.execute((RedisCallback<Void>) connection -> {
             connection.serverCommands().flushAll();
             return null;
@@ -105,58 +113,62 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
     // ------------------------------------------------------------------ tests
 
     @Test
-    void fiftyUsersHoldTheSameSeat_ExactlyOneWins() throws Exception {
+    void fiftyUsersBookTheSameSeat_ExactlyOneWins() throws Exception {
         Long seat = seatIds.getFirst();
 
-        List<Outcome<HoldSeatResponse>> outcomes = runConcurrently(USERS,
-                i -> () -> asUser(users.get(i), () -> showtimeSeatService.holdSeats(showtimeId, Set.of(seat))));
+        List<Outcome<BookingResponse>> outcomes = runConcurrently(USERS,
+                i -> () -> asUser(users.get(i), () -> bookingService.createBooking(showtimeId, Set.of(seat))));
 
-        List<HoldSeatResponse> winners = successes(outcomes);
+        List<BookingResponse> winners = successes(outcomes);
         assertThat(winners).hasSize(1);
         assertAllFailuresAreSeatTaken(outcomes, USERS - 1);
 
-        HoldSeatResponse winner = winners.getFirst();
-        assertThat(heldSeats()).containsExactly(Map.entry(seat, winner.holdToken()));
-        assertThat(redis.opsForValue().get(holdKey(seat))).isEqualTo(winner.holdToken());
+        BookingResponse winner = winners.getFirst();
+        assertThat(heldSeats()).containsExactly(Map.entry(seat, winner.bookingId()));
+        // Losers left no booking behind: their transactions rolled back.
+        assertThat(pendingBookingIds()).containsExactly(winner.bookingId());
+        assertThat(redis.opsForValue().get(holdKey(seat))).isEqualTo(holdTokenOf(seat));
     }
 
     @Test
-    void overlappingMultiSeatHolds_AreAllOrNothing() throws Exception {
+    void overlappingMultiSeatBookings_AreAllOrNothing() throws Exception {
         // Each request wants 2 neighbouring seats; neighbouring requests share one seat.
         List<Set<Long>> wanted = new ArrayList<>();
         for (int i = 0; i < USERS; i++) {
             wanted.add(new LinkedHashSet<>(List.of(seatIds.get(i % 5), seatIds.get((i + 1) % 5))));
         }
 
-        List<Outcome<HoldSeatResponse>> outcomes = runConcurrently(USERS,
-                i -> () -> asUser(users.get(i), () -> showtimeSeatService.holdSeats(showtimeId, wanted.get(i))));
+        List<Outcome<BookingResponse>> outcomes = runConcurrently(USERS,
+                i -> () -> asUser(users.get(i), () -> bookingService.createBooking(showtimeId, wanted.get(i))));
 
-        List<HoldSeatResponse> winners = successes(outcomes);
+        List<BookingResponse> winners = successes(outcomes);
         assertThat(winners).isNotEmpty();
         assertAllFailuresAreSeatTaken(outcomes, USERS - winners.size());
 
-        // No partial hold: the HELD seats are exactly the seats of the winners, each with its own token.
-        Map<Long, String> expected = new HashMap<>();
-        for (HoldSeatResponse winner : winners) {
-            winner.seatIds().forEach(seat -> assertThat(expected.put(seat, winner.holdToken()))
-                    .as("seat %s given to two holds", seat).isNull());
+        // No partial booking: the HELD seats are exactly the seats of the winners' bookings.
+        Map<Long, Long> expected = new HashMap<>();
+        for (BookingResponse winner : winners) {
+            winner.seatIds().forEach(seat -> assertThat(expected.put(seat, winner.bookingId()))
+                    .as("seat %s given to two bookings", seat).isNull());
         }
         assertThat(heldSeats()).isEqualTo(expected);
+        assertThat(pendingBookingIds()).containsExactlyInAnyOrderElementsOf(
+                winners.stream().map(BookingResponse::bookingId).toList());
 
         // Losers released their Redis locks: only the winners' locks remain.
         for (Long seat : seatIds) {
-            assertThat(redis.opsForValue().get(holdKey(seat))).isEqualTo(expected.get(seat));
+            assertThat(redis.opsForValue().get(holdKey(seat))).isEqualTo(expected.containsKey(seat) ? holdTokenOf(seat) : null);
         }
     }
 
     @Test
-    void withoutTheRedisLayer_TheDatabaseAloneStillAllowsOnlyOneHold() throws Exception {
+    void withoutTheRedisLayer_TheDatabaseAloneStillAllowsOnlyOneBooking() throws Exception {
         // Simulates Redis losing its locks (restart, failover): every request reaches MySQL.
         Long seat = seatIds.getFirst();
         Instant now = Instant.now();
 
         List<Outcome<Integer>> outcomes = runConcurrently(USERS, i -> () -> {
-            seatHoldWriter.markSeatsAsHeld(users.get(i), showtimeId, List.of(seat),
+            seatHoldWriter.createHeldBooking(users.get(i), showtimeId, Map.of(seat, BigDecimal.TEN),
                     "token-" + i, now, now.plusSeconds(600));
             return i;
         });
@@ -164,18 +176,18 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
         assertThat(successes(outcomes)).hasSize(1);
         assertAllFailuresAreSeatTaken(outcomes, USERS - 1);
         assertThat(heldSeats()).hasSize(1).containsKey(seat);
+        assertThat(pendingBookingIds()).hasSize(1);
     }
 
     @Test
-    void withoutTheRedisLayer_OverlappingHoldsInReverseOrder_NeverDeadlock() throws Exception {
-        // Half of the transactions ask for [s0..s4], the other half for [s4..s0].
-        // Without a fixed lock order MySQL can deadlock (an error that is not SEAT_ALREADY_BOOKED).
-        List<Long> ascending = seatIds;
-        List<Long> descending = seatIds.reversed();
+    void withoutTheRedisLayer_OverlappingBookingsInReverseOrder_NeverDeadlock() throws Exception {
+        // Every transaction wants all 5 seats; the writer must lock them in one fixed order.
+        Map<Long, BigDecimal> allSeats = new HashMap<>();
+        seatIds.forEach(seat -> allSeats.put(seat, BigDecimal.TEN));
         Instant now = Instant.now();
 
         List<Outcome<Integer>> outcomes = runConcurrently(USERS, i -> () -> {
-            seatHoldWriter.markSeatsAsHeld(users.get(i), showtimeId, i % 2 == 0 ? ascending : descending,
+            seatHoldWriter.createHeldBooking(users.get(i), showtimeId, allSeats,
                     "token-" + i, now, now.plusSeconds(600));
             return i;
         });
@@ -186,41 +198,43 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
     }
 
     @Test
-    void releasedSeat_CanBeHeldByAnotherUser_AndOnlyTheOwnerCanRelease() {
-        Users alice = users.get(0);
-        Users bob = users.get(1);
-        Set<Long> seats = Set.of(seatIds.getFirst());
-
-        HoldSeatResponse aliceHold = asUser(alice, () -> showtimeSeatService.holdSeats(showtimeId, seats));
-        assertSeatTaken(() -> asUser(bob, () -> showtimeSeatService.holdSeats(showtimeId, seats)));
-
-        // Bob uses Alice's token: nothing happens (hold_by must be the current user).
-        asUser(bob, () -> {
-            showtimeSeatService.releaseHold(showtimeId, aliceHold.holdToken());
-            return null;
-        });
-        assertThat(heldSeats()).containsEntry(seatIds.getFirst(), aliceHold.holdToken());
-
-        // Alice releases: seat free in MySQL and lock gone in Redis. Releasing twice is a no-op.
-        asUser(alice, () -> {
-            showtimeSeatService.releaseHold(showtimeId, aliceHold.holdToken());
-            showtimeSeatService.releaseHold(showtimeId, aliceHold.holdToken());
-            return null;
-        });
-        assertThat(heldSeats()).isEmpty();
-        assertThat(redis.hasKey(holdKey(seatIds.getFirst()))).isFalse();
-
-        HoldSeatResponse bobHold = asUser(bob, () -> showtimeSeatService.holdSeats(showtimeId, seats));
-        assertThat(heldSeats()).containsEntry(seatIds.getFirst(), bobHold.holdToken());
-    }
-
-    @Test
-    void expiredHoldTakenOver_OldOwnerReleasingLate_DoesNotFreeTheNewHold() {
+    void cancelledBooking_FreesTheSeat_AndOnlyTheOwnerCanCancel() {
         Users alice = users.get(0);
         Users bob = users.get(1);
         Long seat = seatIds.getFirst();
 
-        HoldSeatResponse aliceHold = asUser(alice, () -> showtimeSeatService.holdSeats(showtimeId, Set.of(seat)));
+        BookingResponse aliceBooking = asUser(alice, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+        assertFailsWith(ErrorCode.SEAT_ALREADY_BOOKED,
+                () -> asUser(bob, () -> bookingService.createBooking(showtimeId, Set.of(seat))));
+
+        // Bob cannot even see Alice's booking.
+        assertFailsWith(ErrorCode.BOOKING_NOT_FOUND, () -> asUser(bob, () -> {
+            bookingService.cancelBooking(aliceBooking.bookingId());
+            return null;
+        }));
+        assertThat(heldSeats()).containsEntry(seat, aliceBooking.bookingId());
+
+        // Alice cancels: seat free in MySQL, lock gone in Redis. Cancelling twice is a no-op.
+        asUser(alice, () -> {
+            bookingService.cancelBooking(aliceBooking.bookingId());
+            bookingService.cancelBooking(aliceBooking.bookingId());
+            return null;
+        });
+        assertThat(heldSeats()).isEmpty();
+        assertThat(bookingStatus(aliceBooking.bookingId())).isEqualTo("CANCELLED");
+        assertThat(redis.hasKey(holdKey(seat))).isFalse();
+
+        BookingResponse bobBooking = asUser(bob, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+        assertThat(heldSeats()).containsEntry(seat, bobBooking.bookingId());
+    }
+
+    @Test
+    void expiredBookingTakenOver_OldOwnerCancellingLate_DoesNotFreeTheNewBooking() {
+        Users alice = users.get(0);
+        Users bob = users.get(1);
+        Long seat = seatIds.getFirst();
+
+        BookingResponse aliceBooking = asUser(alice, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
 
         // Alice's 10 minutes pass: the DB hold is expired and the Redis TTL removed the lock.
         // Shifted in SQL so no JVM/DB time zone conversion is involved.
@@ -230,17 +244,114 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
                 """, showtimeId, seat);
         redis.delete(holdKey(seat));
 
-        HoldSeatResponse bobHold = asUser(bob, () -> showtimeSeatService.holdSeats(showtimeId, Set.of(seat)));
+        BookingResponse bobBooking = asUser(bob, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+        String bobToken = holdTokenOf(seat);
 
-        // Alice comes back late and cancels with her old token.
+        // Alice comes back late and cancels her old booking.
         asUser(alice, () -> {
-            showtimeSeatService.releaseHold(showtimeId, aliceHold.holdToken());
+            bookingService.cancelBooking(aliceBooking.bookingId());
             return null;
         });
 
-        // Bob keeps the seat in MySQL, and the token-checked Lua script did not delete his lock.
-        assertThat(heldSeats()).containsExactly(Map.entry(seat, bobHold.holdToken()));
-        assertThat(redis.opsForValue().get(holdKey(seat))).isEqualTo(bobHold.holdToken());
+        // Bob keeps the seat in MySQL, and his Redis lock was not deleted.
+        assertThat(heldSeats()).containsExactly(Map.entry(seat, bobBooking.bookingId()));
+        assertThat(redis.opsForValue().get(holdKey(seat))).isEqualTo(bobToken);
+        assertThat(bookingStatus(bobBooking.bookingId())).isEqualTo("PENDING");
+    }
+
+    @Test
+    void sameBookingPaidManyTimesAtOnce_IsChargedOnce() throws Exception {
+        Users alice = users.get(0);
+        BookingResponse booking = asUser(alice,
+                () -> bookingService.createBooking(showtimeId, Set.of(seatIds.get(0), seatIds.get(1))));
+
+        List<Outcome<BookingResponse>> outcomes = runConcurrently(10, i -> () -> asUser(alice,
+                () -> bookingService.payBooking(booking.bookingId(), PaymentMethod.E_WALLET, false)));
+
+        assertThat(successes(outcomes)).hasSize(10)
+                .allSatisfy(response -> assertThat(response.status()).isEqualTo(BookingStatus.CONFIRMED));
+        assertThat(paymentStatuses(booking.bookingId())).containsExactly("SUCCESS");
+        assertThat(soldSeats()).containsExactlyInAnyOrder(seatIds.get(0), seatIds.get(1));
+        assertThat(heldSeats()).isEmpty();
+    }
+
+    @Test
+    void payAndCancelAtTheSameTime_ExactlyOneWins() throws Exception {
+        Users alice = users.get(0);
+        for (Long seat : seatIds) {
+            BookingResponse booking = asUser(alice, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+
+            List<Outcome<String>> outcomes = runConcurrently(2, i -> () -> asUser(alice, () -> {
+                if (i == 0) {
+                    bookingService.payBooking(booking.bookingId(), PaymentMethod.E_WALLET, false);
+                    return "paid";
+                }
+                bookingService.cancelBooking(booking.bookingId());
+                return "cancelled";
+            }));
+
+            List<String> winners = successes(outcomes);
+            assertThat(winners).hasSize(1);
+            assertThat(outcomes.stream().map(Outcome::error).filter(e -> e != null).toList())
+                    .singleElement()
+                    .isInstanceOf(AppException.class)
+                    .hasFieldOrPropertyWithValue("errorCode", ErrorCode.BOOKING_NOT_PENDING);
+
+            if (winners.getFirst().equals("paid")) {
+                assertThat(bookingStatus(booking.bookingId())).isEqualTo("CONFIRMED");
+                assertThat(soldSeats()).contains(seat);
+                assertThat(paymentStatuses(booking.bookingId())).containsExactly("SUCCESS");
+            } else {
+                assertThat(bookingStatus(booking.bookingId())).isEqualTo("CANCELLED");
+                assertThat(soldSeats()).doesNotContain(seat);
+                assertThat(paymentStatuses(booking.bookingId())).isEmpty();
+            }
+            assertThat(heldSeats()).doesNotContainKey(seat);
+        }
+    }
+
+    @Test
+    void failedPayment_KeepsSeatsHeldAndCanBeRetried() {
+        Users alice = users.get(0);
+        Long seat = seatIds.getFirst();
+        BookingResponse booking = asUser(alice, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+
+        assertFailsWith(ErrorCode.PAYMENT_FAILED, () -> asUser(alice,
+                () -> bookingService.payBooking(booking.bookingId(), PaymentMethod.CREDIT_CARD, true)));
+        assertThat(bookingStatus(booking.bookingId())).isEqualTo("PENDING");
+        assertThat(heldSeats()).containsExactly(Map.entry(seat, booking.bookingId()));
+
+        asUser(alice, () -> bookingService.payBooking(booking.bookingId(), PaymentMethod.CREDIT_CARD, false));
+        assertThat(paymentStatuses(booking.bookingId())).containsExactly("FAILED", "SUCCESS");
+        assertThat(soldSeats()).containsExactly(seat);
+    }
+
+    @Test
+    void expiredBookingTakenOver_LatePaymentFails_AndNewOwnerKeepsTheSeat() {
+        Users alice = users.get(0);
+        Users bob = users.get(1);
+        Long seat = seatIds.getFirst();
+        BookingResponse aliceBooking = asUser(alice, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+
+        jdbc.update("UPDATE bookings SET expires_at = expires_at - INTERVAL 1 HOUR WHERE id = ?", aliceBooking.bookingId());
+        jdbc.update("""
+                UPDATE showtime_seats SET hold_expires_at = hold_expires_at - INTERVAL 1 HOUR
+                WHERE showtime_id = ? AND seat_id = ?
+                """, showtimeId, seat);
+        redis.delete(holdKey(seat));
+        BookingResponse bobBooking = asUser(bob, () -> bookingService.createBooking(showtimeId, Set.of(seat)));
+
+        assertFailsWith(ErrorCode.BOOKING_EXPIRED, () -> asUser(alice,
+                () -> bookingService.payBooking(aliceBooking.bookingId(), PaymentMethod.E_WALLET, false)));
+
+        // Even if the deadline check passed (clock skew), selling a seat Alice no longer holds rolls everything back.
+        assertFailsWith(ErrorCode.BOOKING_EXPIRED, () -> seatHoldWriter.confirmPaidBooking(
+                aliceBooking.bookingId(), BigDecimal.TEN, PaymentMethod.E_WALLET, Instant.now().minusSeconds(7200)));
+
+        assertThat(bookingStatus(aliceBooking.bookingId())).isEqualTo("PENDING");
+        assertThat(paymentStatuses(aliceBooking.bookingId())).isEmpty();
+        assertThat(heldSeats()).containsExactly(Map.entry(seat, bobBooking.bookingId()));
+        assertThat(soldSeats()).isEmpty();
     }
 
     // ---------------------------------------------------------------- helpers
@@ -308,24 +419,47 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
                 .hasFieldOrPropertyWithValue("errorCode", ErrorCode.SEAT_ALREADY_BOOKED));
     }
 
-    private static void assertSeatTaken(Runnable action) {
+    private static void assertFailsWith(ErrorCode expected, Runnable action) {
         try {
             action.run();
         } catch (AppException e) {
-            assertThat(e).hasFieldOrPropertyWithValue("errorCode", ErrorCode.SEAT_ALREADY_BOOKED);
+            assertThat(e).hasFieldOrPropertyWithValue("errorCode", expected);
             return;
         }
-        throw new AssertionError("Expected SEAT_ALREADY_BOOKED");
+        throw new AssertionError("Expected " + expected);
     }
 
-    /** HELD seats of the test showtime: seat id -> hold token. */
-    private Map<Long, String> heldSeats() {
-        Map<Long, String> held = new HashMap<>();
-        jdbc.query("SELECT seat_id, hold_token FROM showtime_seats WHERE showtime_id = ? AND status = 'HELD'",
+    /** HELD seats of the test showtime: seat id -> booking id. */
+    private Map<Long, Long> heldSeats() {
+        Map<Long, Long> held = new HashMap<>();
+        jdbc.query("SELECT seat_id, booking_id FROM showtime_seats WHERE showtime_id = ? AND status = 'HELD'",
                 rs -> {
-                    held.put(rs.getLong("seat_id"), rs.getString("hold_token"));
+                    held.put(rs.getLong("seat_id"), rs.getLong("booking_id"));
                 }, showtimeId);
         return held;
+    }
+
+    private List<Long> pendingBookingIds() {
+        return jdbc.queryForList("SELECT id FROM bookings WHERE showtime_id = ? AND status = 'PENDING'",
+                Long.class, showtimeId);
+    }
+
+    private List<Long> soldSeats() {
+        return jdbc.queryForList("SELECT seat_id FROM showtime_seats WHERE showtime_id = ? AND status = 'SOLD'",
+                Long.class, showtimeId);
+    }
+
+    private List<String> paymentStatuses(Long bookingId) {
+        return jdbc.queryForList("SELECT status FROM payments WHERE booking_id = ? ORDER BY id", String.class, bookingId);
+    }
+
+    private String bookingStatus(Long bookingId) {
+        return jdbc.queryForObject("SELECT status FROM bookings WHERE id = ?", String.class, bookingId);
+    }
+
+    private String holdTokenOf(Long seatId) {
+        return jdbc.queryForObject("SELECT hold_token FROM showtime_seats WHERE showtime_id = ? AND seat_id = ?",
+                String.class, showtimeId, seatId);
     }
 
     private String holdKey(Long seatId) {

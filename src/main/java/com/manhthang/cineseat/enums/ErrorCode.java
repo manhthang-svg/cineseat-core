@@ -37,6 +37,10 @@ public enum ErrorCode {
     INVALID_SHOWTIME_TIME("SHOWTIME_002", "Thời gian kết thúc phải sau thời gian bắt đầu", HttpStatus.BAD_REQUEST),
     INVALID_SHOWTIME_RANGE("SHOWTIME_003", "Khoảng ngày xem lịch chiếu không hợp lệ hoặc vượt quá 31 ngày", HttpStatus.BAD_REQUEST),
     SHOWTIME_NOT_FOUND("SHOWTIME_004", "Suất chiếu không tồn tại", HttpStatus.NOT_FOUND),
+    BOOKING_NOT_FOUND("BOOKING_001", "Đơn đặt vé không tồn tại", HttpStatus.NOT_FOUND),
+    BOOKING_NOT_PENDING("BOOKING_002", "Đơn đặt vé không còn ở trạng thái chờ thanh toán", HttpStatus.CONFLICT),
+    BOOKING_EXPIRED("BOOKING_003", "Đơn đặt vé đã hết thời gian giữ ghế", HttpStatus.CONFLICT),
+    PAYMENT_FAILED("PAYMENT_001", "Thanh toán thất bại. Vui lòng thử lại", HttpStatus.PAYMENT_REQUIRED),
     UNCATEGORIZED_EXCEPTION("SYS_999", "Lỗi hệ thống nội bộ, vui lòng thử lại sau", HttpStatus.INTERNAL_SERVER_ERROR);
 
     private final String code;
