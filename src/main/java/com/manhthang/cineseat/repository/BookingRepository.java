@@ -2,12 +2,14 @@ package com.manhthang.cineseat.repository;
 
 import com.manhthang.cineseat.entity.Booking;
 import com.manhthang.cineseat.enums.BookingStatus;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 @Repository
@@ -40,4 +42,25 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
               AND b.deleted = false
             """)
     int confirmIfPending(Long id, BookingStatus pending, BookingStatus confirmed, Instant now);
+
+    @Query("""
+            SELECT b.id
+            FROM Booking b
+            WHERE b.status = :status
+              AND b.expiresAt <= :now
+              AND b.deleted = false
+            ORDER BY b.expiresAt
+            """)
+    List<Long> findOverdueIds(BookingStatus status, Instant now, Pageable pageable);
+
+    @Modifying
+    @Query("""
+            UPDATE Booking b
+            SET b.status = :expired
+            WHERE b.id = :id
+              AND b.status = :pending
+              AND b.expiresAt <= :now
+              AND b.deleted = false
+            """)
+    int expireIfOverdue(Long id, BookingStatus pending, BookingStatus expired, Instant now);
 }

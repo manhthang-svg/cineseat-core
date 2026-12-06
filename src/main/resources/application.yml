@@ -37,6 +37,11 @@ security:
         audience: ${JWT_AUDIENCE:ticketing-api}
         clock-skew-seconds: ${JWT_CLOCK_SKEW_SECONDS:30}
 
+booking:
+    expiry:
+        cron: ${BOOKING_EXPIRY_CRON:*/30 * * * * *}
+        batch-size: ${BOOKING_EXPIRY_BATCH_SIZE:100}
+
 app:
     cookie:
         secure: ${COOKIE_SECURE:false}
