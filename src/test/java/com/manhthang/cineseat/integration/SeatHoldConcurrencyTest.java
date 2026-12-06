@@ -1,6 +1,8 @@
 package com.manhthang.cineseat.integration;
 
+import com.manhthang.cineseat.dto.response.BookingDetailResponse;
 import com.manhthang.cineseat.dto.response.BookingResponse;
+import com.manhthang.cineseat.dto.response.PageResponse;
 import com.manhthang.cineseat.entity.Users;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
@@ -8,6 +10,7 @@ import com.manhthang.cineseat.enums.PaymentMethod;
 import com.manhthang.cineseat.exceptions.AppException;
 import com.manhthang.cineseat.repository.UserRepository;
 import com.manhthang.cineseat.security.user.CustomUserDetails;
+import com.manhthang.cineseat.service.BookingQueryService;
 import com.manhthang.cineseat.service.BookingService;
 import com.manhthang.cineseat.service.impl.BookingExpiryJob;
 import com.manhthang.cineseat.service.impl.SeatHoldWriter;
@@ -55,6 +58,8 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
 
     @Autowired
     private BookingService bookingService;
+    @Autowired
+    private BookingQueryService bookingQueryService;
     @Autowired
     private SeatHoldWriter seatHoldWriter;
     @Autowired
@@ -432,6 +437,40 @@ class SeatHoldConcurrencyTest extends AbstractIntegrationTest {
 
         assertThat(bookingStatus(aliceBooking.bookingId())).isEqualTo("EXPIRED");
         assertThat(heldSeats()).containsExactly(Map.entry(seat, bobBooking.bookingId()));
+    }
+
+    @Test
+    void bookingHistory_ShowsOnlyMyBookingsNewestFirstWithSeatsAndPayment() {
+        Users alice = users.get(0);
+        Users bob = users.get(1);
+        BookingResponse paid = asUser(alice,
+                () -> bookingService.createBooking(showtimeId, Set.of(seatIds.get(0), seatIds.get(1))));
+        asUser(alice, () -> bookingService.payBooking(paid.bookingId(), PaymentMethod.BANK_TRANSFER, false));
+        BookingResponse cancelled = asUser(alice, () -> bookingService.createBooking(showtimeId, Set.of(seatIds.get(2))));
+        asUser(alice, () -> {
+            bookingService.cancelBooking(cancelled.bookingId());
+            return null;
+        });
+        asUser(bob, () -> bookingService.createBooking(showtimeId, Set.of(seatIds.get(3))));
+
+        PageResponse<BookingDetailResponse> history = asUser(alice, () -> bookingQueryService.getMyBookings(0, 10));
+
+        assertThat(history.content()).extracting(BookingDetailResponse::bookingId)
+                .containsExactly(cancelled.bookingId(), paid.bookingId());
+        BookingDetailResponse paidDetail = history.content().get(1);
+        assertThat(paidDetail.status()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(paidDetail.movieTitle()).isNotBlank();
+        assertThat(paidDetail.cinemaName()).isNotBlank();
+        assertThat(paidDetail.seats()).extracting(seat -> seat.seatId())
+                .containsExactlyInAnyOrder(seatIds.get(0), seatIds.get(1));
+        assertThat(paidDetail.paymentMethod()).isEqualTo(PaymentMethod.BANK_TRANSFER);
+        assertThat(paidDetail.paidAt()).isNotNull();
+        assertThat(history.content().get(0).status()).isEqualTo(BookingStatus.CANCELLED);
+        assertThat(history.content().get(0).paidAt()).isNull();
+
+        assertThat(asUser(alice, () -> bookingQueryService.getMyBooking(paid.bookingId())).seats()).hasSize(2);
+        assertFailsWith(ErrorCode.BOOKING_NOT_FOUND,
+                () -> asUser(bob, () -> bookingQueryService.getMyBooking(paid.bookingId())));
     }
 
     // ---------------------------------------------------------------- helpers
