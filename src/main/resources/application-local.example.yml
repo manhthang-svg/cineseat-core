@@ -4,6 +4,9 @@ spring:
         url: jdbc:mysql://localhost:3306/ticketing?createDatabaseIfNotExist=true&useSSL=false&serverTimezone=UTC
         username: root
         password: change-me
+    data:
+        redis:
+            password: change-me
     jpa:
         properties:
             hibernate:
