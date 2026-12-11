@@ -14,3 +14,7 @@ springdoc:
 booking:
     expiry:
         cron: "-"
+
+vnpay:
+    tmn-code: TESTCODE
+    hash-secret: test-hash-secret
