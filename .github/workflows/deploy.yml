@@ -1,0 +1,33 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: [self-hosted, cineseat-prod]
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+        working-directory: ${{ vars.BACKEND_DIR }}
+    env:
+      COMPOSE_BAKE: "false"
+    steps:
+      - name: Pull latest main
+        run: git pull --ff-only
+
+      - name: Rebuild and restart the stack
+        run: docker compose -f compose.prod.yml --env-file .env.prod up -d --build --wait
+
+      - name: Remove dangling images
+        run: docker image prune -f
