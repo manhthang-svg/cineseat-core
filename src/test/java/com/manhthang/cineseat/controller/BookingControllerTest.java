@@ -4,6 +4,7 @@ import com.manhthang.cineseat.dto.response.BookedSeatResponse;
 import com.manhthang.cineseat.dto.response.BookingDetailResponse;
 import com.manhthang.cineseat.dto.response.BookingResponse;
 import com.manhthang.cineseat.dto.response.PageResponse;
+import com.manhthang.cineseat.dto.response.VnpayPaymentUrlResponse;
 import com.manhthang.cineseat.enums.BookingStatus;
 import com.manhthang.cineseat.enums.ErrorCode;
 import com.manhthang.cineseat.enums.PaymentMethod;
@@ -12,6 +13,7 @@ import com.manhthang.cineseat.exceptions.GlobalException;
 import com.manhthang.cineseat.enums.SeatType;
 import com.manhthang.cineseat.service.BookingQueryService;
 import com.manhthang.cineseat.service.BookingService;
+import com.manhthang.cineseat.service.VnpayService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -45,6 +47,8 @@ class BookingControllerTest {
     private BookingService bookingService;
     @Mock
     private BookingQueryService bookingQueryService;
+    @Mock
+    private VnpayService vnpayService;
 
     @InjectMocks
     private BookingController bookingController;
@@ -206,5 +210,42 @@ class BookingControllerTest {
         mockMvc.perform(get("/api/bookings/5"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("BOOKING_001"));
+    }
+
+    @Test
+    void createVnpayPaymentUrl_UsesRealIpHeaderFromProxy() throws Exception {
+        Instant expiresAt = Instant.parse("2026-12-11T03:10:00Z");
+        when(vnpayService.createPaymentUrl(5L, "203.0.113.7"))
+                .thenReturn(new VnpayPaymentUrlResponse(5L, "5T1", "https://sandbox.vnpayment.vn/pay?x=1", expiresAt));
+
+        mockMvc.perform(post("/api/bookings/5/vnpay").header("X-Real-IP", "203.0.113.7"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.txnRef").value("5T1"))
+                .andExpect(jsonPath("$.data.paymentUrl").value("https://sandbox.vnpayment.vn/pay?x=1"));
+    }
+
+    @Test
+    void createVnpayPaymentUrl_WithoutProxyHeader_UsesRemoteAddress() throws Exception {
+        when(vnpayService.createPaymentUrl(5L, "127.0.0.1"))
+                .thenReturn(new VnpayPaymentUrlResponse(5L, "5T1", "https://sandbox.vnpayment.vn/pay?x=1", Instant.now()));
+
+        mockMvc.perform(post("/api/bookings/5/vnpay").with(request -> {
+                    request.setRemoteAddr("127.0.0.1");
+                    return request;
+                }))
+                .andExpect(status().isOk());
+
+        verify(vnpayService).createPaymentUrl(5L, "127.0.0.1");
+    }
+
+    @Test
+    void createVnpayPaymentUrl_ExpiredBooking_Returns409() throws Exception {
+        when(vnpayService.createPaymentUrl(5L, "127.0.0.1"))
+                .thenThrow(new AppException(ErrorCode.BOOKING_EXPIRED));
+
+        mockMvc.perform(post("/api/bookings/5/vnpay"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BOOKING_003"));
     }
 }

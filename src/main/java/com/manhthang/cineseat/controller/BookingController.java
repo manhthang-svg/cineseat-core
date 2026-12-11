@@ -6,10 +6,13 @@ import com.manhthang.cineseat.dto.response.ApiResponse;
 import com.manhthang.cineseat.dto.response.BookingDetailResponse;
 import com.manhthang.cineseat.dto.response.BookingResponse;
 import com.manhthang.cineseat.dto.response.PageResponse;
+import com.manhthang.cineseat.dto.response.VnpayPaymentUrlResponse;
 import com.manhthang.cineseat.service.BookingQueryService;
 import com.manhthang.cineseat.service.BookingService;
+import com.manhthang.cineseat.service.VnpayService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -34,6 +37,7 @@ public class BookingController {
 
     private final BookingService bookingService;
     private final BookingQueryService bookingQueryService;
+    private final VnpayService vnpayService;
 
     @GetMapping("/me")
     @Operation(summary = "Bookings of the signed-in user, newest first")
@@ -74,5 +78,20 @@ public class BookingController {
     ) {
         return ResponseEntity.ok(ApiResponse.success(
                 bookingService.payBooking(id, request.paymentMethod(), request.shouldFail())));
+    }
+
+    @PostMapping("/{id}/vnpay")
+    @Operation(summary = "Create a VNPay sandbox payment URL for a pending booking (requires login and CSRF token)")
+    public ApiResponse<VnpayPaymentUrlResponse> createVnpayPaymentUrl(
+            @PathVariable Long id,
+            HttpServletRequest request
+    ) {
+        return ApiResponse.success(vnpayService.createPaymentUrl(id, clientIp(request)));
+    }
+
+    // Nginx sets X-Real-IP from Cloudflare's CF-Connecting-IP; without the proxy (local dev) use the socket address.
+    private static String clientIp(HttpServletRequest request) {
+        String realIp = request.getHeader("X-Real-IP");
+        return realIp != null && !realIp.isBlank() ? realIp.trim() : request.getRemoteAddr();
     }
 }

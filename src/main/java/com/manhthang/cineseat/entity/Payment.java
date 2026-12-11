@@ -39,6 +39,12 @@ public class Payment extends AbstractEntity {
     @Column(name = "transaction_id", unique = true, length = 255)
     private String transactionId;
 
+    @Column(name = "txn_ref", unique = true, length = 64)
+    private String txnRef;
+
+    @Column(name = "provider_response_code", length = 10)
+    private String providerResponseCode;
+
     @Column(name = "paid_at")
     private Instant paidAt;
 
