@@ -4,7 +4,15 @@
 
 Backend for a cinema ticket booking system. Users pick seats on a seat map, the seats are held for 10 minutes, and the booking is confirmed once payment succeeds. The main goal is that **a seat can never be sold twice**, even when many users click the same seat at the same moment.
 
-**Live demo:** _coming soon_
+**Live demo:** https://metph.io.vn
+
+Demo account: `demo@metph.io.vn` / `Demo@12345` (regular user). Showtimes are generated for the next 90 days after each fresh deploy, so you can pick a seat, hold it and pay (mock) right away.
+
+| Movie catalog | Seat map with live hold status | My tickets |
+|---|---|---|
+| ![Movie catalog](docs/screenshots/catalog.jpg) | ![Seat map](docs/screenshots/seat-map.jpg) | ![My tickets](docs/screenshots/my-tickets.jpg) |
+
+The frontend (React + TypeScript + Tailwind) lives in [cineseat-web](https://github.com/manhthang-svg/cineseat-web).
 
 ## Tech stack
 
@@ -14,7 +22,7 @@ Backend for a cinema ticket booking system. Users pick seats on a seat map, the 
 | Storage | MySQL 8.4 (Flyway migrations), Redis 7.4 |
 | Auth | JWT access token + rotating refresh token in an HttpOnly cookie, CSRF, role/permission-based access |
 | Testing | JUnit 5, Mockito, Testcontainers (real MySQL + Redis) |
-| Delivery | Docker (multi-stage build), Docker Compose, GitHub Actions CI |
+| Delivery | Docker (multi-stage build), Docker Compose, GitHub Actions CI, Cloudflare Tunnel |
 
 ## Technical highlights
 
@@ -101,11 +109,11 @@ sequenceDiagram
     end
 ```
 
-Payment is currently a **mock** (`"simulate": "FAILED"` produces a failed payment, to exercise the retry path). Integrating the VNPay sandbox is the next step.
+Payment in the UI is currently a **mock** (`"simulate": "FAILED"` produces a failed payment, to exercise the retry path). The backend can already create a signed VNPay sandbox payment URL (HMAC-SHA512); handling VNPay's IPN callback is the next step.
 
 ## Testing
 
-**175 tests** run on every pull request in GitHub Actions.
+**190 tests** run on every pull request in GitHub Actions.
 
 - **Unit tests:** services, the expiry job and controllers, with Mockito.
 - **Integration tests:** real MySQL 8.4 and Redis 7.4 in Docker via Testcontainers. The concurrency tests include:
@@ -131,6 +139,7 @@ Payment is currently a **mock** (`"simulate": "FAILED"` produces a failed paymen
 | GET | `/api/showtimes/{id}/seats` | Seat map with live status |
 | POST | `/api/bookings` | Hold seats, create a `PENDING` booking |
 | POST | `/api/bookings/{id}/pay` | Pay (mock) |
+| POST | `/api/bookings/{id}/vnpay` | Create a VNPay sandbox payment URL |
 | POST | `/api/bookings/{id}/cancel` | Cancel and release seats |
 | GET | `/api/bookings/me`, `/api/bookings/{id}` | My booking history / detail |
 | POST/PUT/DELETE | `/api/admin/...` | Manage movies, cinemas, rooms, seats, showtimes (`ADMIN`) |
@@ -167,6 +176,7 @@ The `prod` profile reads everything from environment variables:
 | `JWT_SECRET_KEY` | Base64 key, at least 32 bytes |
 | `CORS_ALLOWED_ORIGINS` | Exact frontend origins, comma-separated |
 | `BOOKING_EXPIRY_CRON`, `BOOKING_EXPIRY_BATCH_SIZE` | Expiry job schedule (default every 30 s) and batch size (default 100) |
+| `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`, `VNPAY_RETURN_URL` | VNPay sandbox merchant code, secret and return page (required) |
 
 In production, Swagger is disabled and only `health` and `info` actuator endpoints are exposed.
 
@@ -191,5 +201,6 @@ src/main/resources
 - [x] Seat hold with Redis + MySQL, concurrency tests
 - [x] Booking, mock payment, expiry job, booking history
 - [x] CI with GitHub Actions
-- [ ] Deploy (Docker Compose behind Cloudflare Tunnel)
-- [ ] VNPay sandbox payment with IPN signature verification
+- [x] Deploy (Docker Compose behind Cloudflare Tunnel) at https://metph.io.vn
+- [x] VNPay sandbox: signed payment URL
+- [ ] VNPay sandbox: IPN callback with signature verification
