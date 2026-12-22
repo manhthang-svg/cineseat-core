@@ -40,6 +40,7 @@ public class SecurityConfig {
             "/api/auth/register",
             "/api/auth/refresh-token",
             "/api/auth/csrf",
+            "/api/payments/vnpay/ipn",
             "/actuator/health/**"
     };
 

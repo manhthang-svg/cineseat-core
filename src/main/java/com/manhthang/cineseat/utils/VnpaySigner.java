@@ -6,12 +6,12 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
-import java.util.stream.Collectors;
 
 public final class VnpaySigner {
     public static final String SECURE_HASH = "vnp_SecureHash";
@@ -20,12 +20,22 @@ public final class VnpaySigner {
     private VnpaySigner() {
     }
 
-    // VNPay signs the same string it receives as the query: keys sorted, values URL-encoded in US-ASCII.
     public static String canonicalQuery(Map<String, String> params) {
-        return new TreeMap<>(params).entrySet().stream()
-                .filter(e -> e.getValue() != null && !e.getValue().isEmpty())
-                .map(e -> encode(e.getKey()) + "=" + encode(e.getValue()))
-                .collect(Collectors.joining("&"));
+        //Treemap tự sắp xếp list theo trữ cái (HashMap thì không sắp xếp),
+        // bắt buộc phải sắp xếp nếu không mỗi thứ tự ngẫu nhiên sẽ ra 1 chữ kí khác
+        Map<String, String> sorted = new TreeMap<>(params);
+
+        List<String> pairs = new ArrayList<>();
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            String value = e.getValue();
+            if (value == null || value.isEmpty()) {
+                continue;
+            }
+            String encodedValue = URLEncoder.encode(value, StandardCharsets.US_ASCII);
+            pairs.add(e.getKey() + "=" + encodedValue);
+        }
+
+        return String.join("&", pairs);
     }
 
     public static String sign(Map<String, String> params, String secret) {
@@ -44,20 +54,18 @@ public final class VnpaySigner {
         if (received == null || received.isBlank()) {
             return false;
         }
-        byte[] expected = sign(unsigned, secret).getBytes(StandardCharsets.US_ASCII);
-        byte[] actual = received.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII);
-        return MessageDigest.isEqual(expected, actual);
-    }
-
-    private static String encode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.US_ASCII);
+        String expected = sign(unsigned, secret);
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.US_ASCII),
+                received.toLowerCase().getBytes(StandardCharsets.US_ASCII));
     }
 
     private static String hmacSha512(String secret, String data) {
         try {
             Mac mac = Mac.getInstance("HmacSHA512");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA512"));
-            return HexFormat.of().formatHex(mac.doFinal(data.getBytes(StandardCharsets.UTF_8)));
+            byte[] hash = mac.doFinal(data.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("HmacSHA512 is not available", e);
         }
